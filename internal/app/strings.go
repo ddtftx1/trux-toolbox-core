@@ -22,6 +22,7 @@ const (
 	menuMirror         = "换源"
 	menuDownload       = "下载"
 	menuSettings       = "设置"
+	menuPackManager    = "附加包管理"
 	menuAbout          = "关于"
 	menuQuit           = "退出"
 
@@ -41,14 +42,16 @@ const (
 
 	eofRow = "EOF"
 
-	noticeNoConfigDir            = "无法定位配置目录，设置不会保存"
-	noticeConfigSaveFailedPrefix = "配置保存失败: "
-	noticeConfigReadFailedPrefix = "无法读取配置，已使用默认设置: "
-	noticeConfigCorrupt          = "配置文件损坏，已使用默认设置（再次保存时会备份原文件）"
-	noticeModuleMissing          = "该模块尚未接入"
-	noticePackDisabledPrefix     = "不可用: "
-	noticeHomeDirFailed          = "无法定位用户主目录，部分模块可能使用默认目录"
-	noticeGetwdFailed            = "无法获取当前目录，附加包工作目录可能不可用"
+	noticeNoConfigDir               = "无法定位配置目录，设置不会保存"
+	noticeConfigSaveFailedPrefix    = "配置保存失败: "
+	noticeConfigReadFailedPrefix    = "无法读取配置，已使用默认设置: "
+	noticeConfigCorrupt             = "配置文件损坏，已使用默认设置（再次保存时会备份原文件）"
+	noticeModuleMissing             = "该模块尚未接入"
+	noticePackDisabledPrefix        = "不可用: "
+	noticeHomeDirFailed             = "无法定位用户主目录，部分模块可能使用默认目录"
+	noticeGetwdFailed               = "无法获取当前目录，附加包工作目录可能不可用"
+	noticePackStateReadFailedPrefix = "无法读取附加包状态，已按全部启用处理: "
+	noticePackStateCorrupt          = "附加包状态文件损坏，已按全部启用处理"
 
 	// —— 设置屏（SPEC K-SET）——
 	settingsToggleLabel = "启动时提示切换英文输入法"
@@ -95,6 +98,32 @@ const (
 	noticePackRunFailedPrefix = "无法启动附加包: "
 	// packOutputTruncated 提示输出只保留了尾部（PK-05 限长捕获）。
 	packOutputTruncated = "（附加包输出已截断，仅保留尾部）"
+	// packExtensionReturned 是文件管理器「扩展…」成功返回后的提示。
+	packExtensionReturned = "扩展已返回"
+
+	// —— 附加包管理（PN-01..PN-08）——
+	packManagerEmpty                    = "尚未安装任何附加包"
+	packManagerEnabledTag               = "[启用]"
+	packManagerDisabledTag              = "[停用]"
+	packManagerSourceDeb                = "deb"
+	packManagerSourceGreen              = "绿色"
+	packManagerReasonCorrupt            = "清单损坏"
+	packManagerReasonDuplicate          = "重复"
+	packManagerBusy                     = "执行中…"
+	packManagerToggleInvalidNotice      = "该附加包清单无效，不能切换启用状态"
+	packManagerToggleDuplicateNotice    = "该附加包与其它目录重名，不能切换"
+	packManagerToggleSaveFailedPrefix   = "保存附加包状态失败: "
+	packManagerEnabledNotice            = "已启用: "
+	packManagerDisabledNotice           = "已停用: "
+	packManagerDeleteTitle              = "删除附加包？"
+	packManagerDeleteCancelButton       = "取消"
+	packManagerDeleteConfirmButton      = "确认"
+	packManagerDeleteDebCommandFormat   = "pkg uninstall %s"
+	packManagerDeleteGreenCommandFormat = "删除目录 %s"
+	packManagerDeleteDebFailedPrefix    = "pkg uninstall 失败: "
+	packManagerDeleteGreenFailedPrefix  = "删除目录失败: "
+	packManagerDeletedNotice            = "已删除: "
+	packManagerCleanStateFailedPrefix   = "已删除，但清理启停状态失败: "
 )
 
 // 底栏提示（SPEC U-02）。
@@ -107,4 +136,16 @@ var (
 	aboutHints          = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "⏎", Desc: "操作"}, {Keys: "esc", Desc: "返回"}}
 	aboutComponentHints = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "esc", Desc: "返回"}}
 	alertHints          = []ui.Hint{{Keys: "⏎/esc", Desc: "确定"}}
+	packManagerHints    = []ui.Hint{
+		{Keys: "↑↓", Desc: "移动"},
+		{Keys: "⏎", Desc: "切换启用/停用"},
+		{Keys: "d", Desc: "删除"},
+		{Keys: "esc", Desc: "返回"},
+	}
+	packManagerEmptyHints   = []ui.Hint{{Keys: "esc", Desc: "返回"}}
+	packManagerConfirmHints = []ui.Hint{
+		{Keys: "←→", Desc: "切换"},
+		{Keys: "⏎", Desc: "确认"},
+		{Keys: "esc", Desc: "取消"},
+	}
 )

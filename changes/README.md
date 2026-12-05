@@ -8,9 +8,11 @@
 
 | 编号 | 标题 | 状态 |
 |---|---|---|
-| [CHG-001](CHG-001-rename-dns.md) | 「网络 DNS」→「网络 DNS 解析」 | **已定稿**（1 个待确认：空格写法）|
-| [CHG-002](CHG-002-file-manager-dialog.md) | 文件管理器：删按钮栏，双击空格弹 2 列网格菜单 | **已定稿** |
-| [CHG-003](CHG-003-main-menu-groups.md) | 主菜单两级分栏目 + 校验/解压入口 + 视觉改善 | **已定稿** |
+| [CHG-001](CHG-001-rename-dns.md) | 「网络 DNS」→「网络 DNS 解析」 | **已实施**（v0.1 已落地，实测通过）|
+| [CHG-002](CHG-002-file-manager-dialog.md) | 文件管理器：删按钮栏，双击空格弹 2 列网格菜单 | **已实施**（真机实测通过）|
+| [CHG-003](CHG-003-main-menu-groups.md) | 主菜单两级分栏目 + 校验/解压入口 + 视觉改善 | **已实施**（真机实测通过）|
+| [CHG-004](CHG-004-plugin-roadmap.md) | 附加包路线图 | **⚠️ 部分作废**（命名方向被否决，见 CHG-005）|
+| [CHG-005](CHG-005-filemanager-ext-architecture.md) | 文件管理器扩展（附加包架构改造） | **已拍板** |
 
 ## 用户拍板记录
 

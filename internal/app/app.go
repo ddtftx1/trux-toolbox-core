@@ -58,6 +58,12 @@ type Model struct {
 
 	// packsDir 是附加包目录；为空表示不扫描（测试用）。
 	packsDir string
+	// packDisabled 是 packs.json 的停用集合（name -> true）。
+	packDisabled map[string]bool
+	// installed 是附加包管理列表数据（含无效/重复包，PN-01）。
+	installed []packs.Installed
+	// extensions 是传给文件管理器「扩展…」的已启用包（按 order/name）。
+	extensions []packs.Package
 	// scanErrors 是附加包扫描失败原因（M5 PK-05），关于页展示。
 	scanErrors []string
 	// alert 是附加包执行失败等全屏提示。
@@ -81,13 +87,14 @@ func New(version string) Model {
 // newWithConfigDir 是 New 的可测试版本：配置目录由调用方给出（BUG-009）。
 func newWithConfigDir(version, dir string, dirErr error) Model {
 	m := Model{
-		version: version,
-		width:   defaultWidth,
-		height:  defaultHeight,
-		menu:    newMenuModel(),
-		modules: map[string]ui.Module{},
-		started: map[string]bool{},
-		imeHint: true,
+		version:      version,
+		width:        defaultWidth,
+		height:       defaultHeight,
+		menu:         newMenuModel(),
+		modules:      map[string]ui.Module{},
+		started:      map[string]bool{},
+		packDisabled: map[string]bool{},
+		imeHint:      true,
 	}
 	if dirErr != nil || dir == "" {
 		m.notice = noticeNoConfigDir
@@ -128,6 +135,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case ui.OpenAboutMsg:
 		return m.openAboutFromModule()
+	case runPackRequest:
+		// 文件管理器已离开（极窄竞态）时忽略扩展调用，避免无来源地挂起 TUI。
+		if m.module == nil {
+			return m, nil
+		}
+		return m.startPack(msg.pkg, msg.ctx, true)
 	case packDoneMsg:
 		m.refreshPacks()
 		m.applyPackResult(msg)
@@ -582,24 +595,50 @@ func wrapText(text string, width int) []string {
 	return out
 }
 
-// refreshPacks 重新扫描附加包并刷新主菜单与跳过原因（PK-01/PK-05）。
+// refreshPacks 重新扫描附加包：刷新一级独立栏目（extra_menu）、文件管理器
+// 「扩展…」列表、附加包管理数据与跳过原因，并重新读取启停状态（PK-08/PK-20/PN-05）。
 func (m *Model) refreshPacks() {
+	// packs.json 只在切换时写、扫描时读（PACKAGING 4.2）；每次重扫都重新读，
+	// 保证从附加包管理返回主菜单后入口立即消失/出现（PN-05）。
+	disabled, stateWarning := loadPackState(m.configDir)
+	m.packDisabled = disabled
+	if stateWarning != "" && m.notice == "" {
+		m.notice = stateWarning
+	}
 	if m.packsDir == "" {
+		m.installed = nil
+		m.extensions = nil
 		m.menu.setPacks(nil)
 		m.scanErrors = nil
 		return
 	}
+	m.installed, _ = packs.ScanInstalled(m.packsDir)
 	pkgs, errs := packs.Scan(m.packsDir)
-	items := make([]menuItem, 0, len(pkgs))
+	packEntries := make([]menuEntry, 0, len(pkgs))
+	extensions := make([]packs.Package, 0, len(pkgs))
 	for i := range pkgs {
 		pkg := pkgs[i]
-		item := menuItem{label: ui.Sanitize(packLabel(&pkg)), pack: &pkg}
-		if pkg.Unavailable {
-			item.disabled = packMissingPrefix + ui.Sanitize(strings.Join(pkg.Missing, "、"))
+		if m.packDisabled[pkg.Name] {
+			continue
 		}
-		items = append(items, item)
+		display := ui.Sanitize(packLabel(&pkg))
+		if pkg.ExtraMenu {
+			// PK-08：每个 extra_menu 包是一级栏目，栏内只有它自己一个二级项。
+			entry := menuEntry{
+				label: display,
+				items: []menuItem{{label: display, pack: &pkg}},
+			}
+			if pkg.Unavailable {
+				entry.disabled = packMissingPrefix + ui.Sanitize(strings.Join(pkg.Missing, "、"))
+			}
+			packEntries = append(packEntries, entry)
+		}
+		if len(pkg.Accepts) > 0 {
+			extensions = append(extensions, pkg)
+		}
 	}
-	m.menu.setPacks(items)
+	m.menu.setPacks(packEntries)
+	m.extensions = extensions
 	m.scanErrors = make([]string, len(errs))
 	for i, scanErr := range errs {
 		m.scanErrors[i] = ui.Sanitize(scanErr.Error())

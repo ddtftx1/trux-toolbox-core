@@ -31,7 +31,20 @@ type packDoneMsg struct {
 	stderr string
 	// truncated 表示附加包输出超过捕获上限，错误屏需要提示（PK-05）。
 	truncated bool
+	// fromFiles 表示从文件管理器「扩展…」发起：完成后保留文件管理器，
+	// 不跳回主菜单（K-EXT）。
+	fromFiles bool
 }
+
+// runPackRequest 是文件管理器 RunExtension 产生的调用请求；
+// 根模型收到后挂起 TUI 执行附加包，完成后保留文件管理器模块。
+type runPackRequest struct {
+	pkg packs.Package
+	ctx packs.InvokeContext
+}
+
+// newPackCommand 构造附加包命令；测试可替换以捕获 Request（含 context，PK-19）。
+var newPackCommand = packs.NewCommandWithStderr
 
 // newModule 返回模块实例与需要展示的降级提示。
 // 只有下载模块需要跨菜单保留任务，其余每次重建，
@@ -65,10 +78,15 @@ func (m Model) createModule(key string) (ui.Module, bool, string) {
 	}
 	switch key {
 	case moduleFiles:
+		runExtension := func(pkg packs.Package, dir string, selected []string, multi bool) tea.Cmd {
+			return runExtensionCmd(pkg, dir, selected, multi)
+		}
 		return files.New(files.Options{
-			StartDir:  home,
-			SortStore: fileSortStore{dir: m.configDir},
-			LookPath:  lookPath,
+			StartDir:     home,
+			SortStore:    fileSortStore{dir: m.configDir},
+			LookPath:     lookPath,
+			Extensions:   m.extensions,
+			RunExtension: runExtension,
 		}), true, homeWarning
 	case moduleVF:
 		return vf.New(vf.Options{
@@ -97,6 +115,16 @@ func (m Model) createModule(key string) (ui.Module, bool, string) {
 		return download.New(download.Options{Resolver: NewResolver(), HomeDir: home}), true, homeWarning
 	case moduleSettings:
 		return newSettingsModel(m.configDir, m.currentIMEHint()), true, ""
+	case modulePackManager:
+		packsDir := m.packsDir
+		if packsDir == "" {
+			packsDir = packs.DefaultDir()
+		}
+		return newPackManager(packManagerOptions{
+			PacksDir:  packsDir,
+			ConfigDir: m.configDir,
+			LookPath:  lookPath,
+		}), true, ""
 	case moduleAbout:
 		return newAboutModel(m.version, m.scanErrors), true, ""
 	default:
@@ -114,25 +142,53 @@ func (m Model) currentIMEHint() bool {
 	return enabled == nil || *enabled
 }
 
-// runPack 用 tea.ExecProcess 挂起 TUI 执行附加包，结束后回到主菜单（PK-02）。
+// runExtensionCmd 把文件管理器「扩展…」的选择转成 runPackRequest 消息（PK-19）。
+func runExtensionCmd(pkg packs.Package, dir string, selected []string, multi bool) tea.Cmd {
+	invokeCtx := packs.InvokeContext{
+		Source:   packs.InvokeSourceFM,
+		Dir:      dir,
+		Selected: selected,
+		Multi:    multi,
+	}
+	return func() tea.Msg {
+		return runPackRequest{pkg: pkg, ctx: invokeCtx}
+	}
+}
+
+// runPack 是主菜单独立入口（extra_menu）的调用：context.source=menu（PK-19）。
 func (m Model) runPack(pkg packs.Package) (tea.Model, tea.Cmd) {
+	return m.startPack(pkg, packs.InvokeContext{Source: packs.InvokeSourceMenu}, false)
+}
+
+// startPack 用 tea.ExecProcess 挂起 TUI 执行附加包（PK-02）。
+// fromFiles=true 时请求带 context.source=fm，完成后保留文件管理器（K-EXT）。
+func (m Model) startPack(pkg packs.Package, invokeCtx packs.InvokeContext, fromFiles bool) (tea.Model, tea.Cmd) {
 	var stdout, stderr bytes.Buffer
 	cwd, cwdErr := os.Getwd()
 	if cwdErr != nil {
-		m.notice = noticeGetwdFailed
+		if fromFiles {
+			m.alert = noticeGetwdFailed
+		} else {
+			m.notice = noticeGetwdFailed
+		}
 	} else {
 		m.notice = ""
 	}
 	req := packs.Request{
-		Schema: 1,
-		Op:     "invoke",
-		Argv:   pkg.Args,
-		Env:    map[string]string{"TERM": os.Getenv("TERM")},
-		Cwd:    cwd,
+		Schema:  1,
+		Op:      "invoke",
+		Argv:    pkg.Args,
+		Env:     map[string]string{"TERM": os.Getenv("TERM")},
+		Cwd:     cwd,
+		Context: &invokeCtx,
 	}
-	cmd, err := packs.NewCommandWithStderr(context.Background(), pkg, req, &stdout, &stderr)
+	cmd, err := newPackCommand(context.Background(), pkg, req, &stdout, &stderr)
 	if err != nil {
-		m.notice = noticePackRunFailedPrefix + err.Error()
+		if fromFiles {
+			m.alert = noticePackRunFailedPrefix + err.Error()
+		} else {
+			m.notice = noticePackRunFailedPrefix + err.Error()
+		}
 		return m, nil
 	}
 	return m, tea.ExecProcess(cmd, func(runErr error) tea.Msg {
@@ -151,6 +207,7 @@ func (m Model) runPack(pkg packs.Package) (tea.Model, tea.Cmd) {
 			stdout:    capture.Stdout,
 			stderr:    capture.Stderr,
 			truncated: capture.StdoutTruncated || capture.StderrTruncated,
+			fromFiles: fromFiles,
 		}
 	})
 }
@@ -163,6 +220,9 @@ func (m *Model) applyPackResult(msg packDoneMsg) {
 	case parseErr == nil:
 		if !resp.OK {
 			m.alert = packAlert(resp.Error, msg.stderr, msg.truncated)
+		} else if msg.fromFiles {
+			// K-EXT：成功后退回文件管理器；根模型不跳菜单（模块保持不变）。
+			m.notice = packExtensionReturned
 		}
 	case msg.err != nil:
 		m.alert = packAlert(msg.err.Error(), msg.stderr, msg.truncated)

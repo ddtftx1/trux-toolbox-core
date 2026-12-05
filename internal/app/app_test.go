@@ -159,7 +159,7 @@ func TestMenuLevelItemContentsAndOrder(t *testing.T) {
 		menuCategoryFiles:   {menuFileManager, menuVerifyFile, menuUncompressFile},
 		menuCategoryNetwork: {menuPing, menuDNS},
 		menuCategoryTermux:  {menuMirror},
-		menuCategoryOther:   {menuDownload, menuSettings, menuAbout, menuQuit},
+		menuCategoryOther:   {menuDownload, menuSettings, menuPackManager, menuAbout, menuQuit},
 	}
 	for category, labels := range want {
 		got := m.menu.base[indexOfCategory(t, m.menu.base, category)].items
@@ -175,6 +175,17 @@ func TestMenuLevelItemContentsAndOrder(t *testing.T) {
 	// MM-04：中英文之间不加空格。
 	if menuPing != "网络Ping" || menuDNS != "网络DNS解析" {
 		t.Fatalf("MM-04 文案错误: %q / %q", menuPing, menuDNS)
+	}
+	// P-02：附加包管理恒存在（其他栏目内）。
+	other := m.menu.base[indexOfCategory(t, m.menu.base, menuCategoryOther)].items
+	foundManager := false
+	for _, item := range other {
+		if item.module == modulePackManager && item.label == menuPackManager {
+			foundManager = true
+		}
+	}
+	if !foundManager {
+		t.Fatalf("其他栏目缺少「%s」入口", menuPackManager)
 	}
 	view := plain(m.View())
 	if strings.Contains(view, "网络 Ping") || strings.Contains(view, "网络 DNS") {

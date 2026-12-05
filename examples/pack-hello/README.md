@@ -43,6 +43,13 @@ ln -s "$(pwd)/examples/pack-hello" "$PREFIX/share/trux-toolbox/packs/pack-hello"
 | `timeout_sec` | `30` | 超时秒数，缺省 30 |
 | `order` | `100` | 主菜单排序，升序，缺省 100 |
 | `requires` | `[]` | 依赖的外部命令；缺失时该项灰显，不阻止其他包 |
+| `accepts` | （省略） | 接受的扩展名（小写带点）；空 = 不进文件管理器「扩展…」菜单 |
+| `accepts_kind` | （省略） | `file`（缺省）或 `dir`；目录包匹配目录名后缀 |
+| `extra_menu` | `true` | 在主菜单一级追加独立入口（PK-08） |
+| `summary` | `演示附加包的骨架示例` | 「附加包管理」列表第 2 行的一句话用途（PN-01） |
+
+本示例只声明了 `extra_menu: true`，因此只从主菜单进入，不参与文件管理器的
+「扩展…」菜单。
 
 ## 协议要求（JSON over stdio）
 
@@ -53,6 +60,17 @@ ln -s "$(pwd)/examples/pack-hello" "$PREFIX/share/trux-toolbox/packs/pack-hello"
    ```json
    {"schema":1,"op":"invoke","argv":["--flag"],"env":{"TERM":"xterm-256color"},"cwd":"/data/data/com.termux/files/home"}
    ```
+
+   从文件管理器「扩展…」进入时还会带界面上下文（从主菜单进入时 `context` 整体
+   缺席，旧主包也不发该字段）：
+
+   ```json
+   {"schema":1,"op":"invoke","argv":[],"env":{},"cwd":"/data/data/com.termux/files/home","context":{"source":"fm","dir":"/sdcard/Download","selected":["/sdcard/Download/a.csv"],"multi":false}}
+   ```
+
+   `context` 是可选的：需要知道「用户选中了什么」的包**必须**读它，不能读 `cwd`
+   （`cwd` 固定是主包启动目录，不随文件管理器导航变化）；读不到时按「从主菜单
+   进入、无选中文件」降级处理。`schema` 仍是 `1`，不因新增可选字段而升版本。
 
 2. 子进程的 stdout/stderr 会转发到终端，可以自由输出 ANSI 内容；但它们是**管道**
    （`isatty` 为假），需要交互的附加包应自行打开 `/dev/tty`。

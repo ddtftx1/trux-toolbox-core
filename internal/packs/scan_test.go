@@ -295,6 +295,19 @@ func TestExamplePackScannable(t *testing.T) {
 		if pkg.Display != "示例附加包" {
 			t.Errorf("Display = %q，期望 示例附加包", pkg.Display)
 		}
+		// 示例包只从主菜单进入（PK-03/PK-08），不参与「扩展…」菜单。
+		if !pkg.ExtraMenu {
+			t.Error("示例包应声明 extra_menu=true")
+		}
+		if pkg.Summary != "演示附加包的骨架示例" {
+			t.Errorf("Summary = %q，期望 演示附加包的骨架示例", pkg.Summary)
+		}
+		if len(pkg.Accepts) != 0 {
+			t.Errorf("示例包不应声明 accepts：%v", pkg.Accepts)
+		}
+		if pkg.AcceptsKind != acceptsKindFile {
+			t.Errorf("AcceptsKind = %q，期望缺省 %q", pkg.AcceptsKind, acceptsKindFile)
+		}
 		if _, err := os.Stat(pkg.EntryPath()); err != nil {
 			t.Errorf("示例包 entry 不可用：%v", err)
 		}
@@ -526,6 +539,173 @@ func TestScanEntryFileValidation(t *testing.T) {
 			packages, scanErrs := Scan(root)
 			if len(packages) != 0 || len(scanErrs) != 1 {
 				t.Fatalf("非法 entry 应跳过，得到 %d 包 / %d 错误", len(packages), len(scanErrs))
+			}
+			if !strings.Contains(scanErrs[0].Reason, tc.wantFragment) {
+				t.Errorf("Reason = %q，应包含 %q", scanErrs[0].Reason, tc.wantFragment)
+			}
+		})
+	}
+}
+
+// TestManifestExtensionFields 覆盖 accepts/accepts_kind/extra_menu/summary 的解析与缺省值。
+func TestManifestExtensionFields(t *testing.T) {
+	t.Run("显式字段", func(t *testing.T) {
+		root := t.TempDir()
+		fields := validManifestFields("apk-tool")
+		fields["accepts"] = []string{".apk", ".apks"}
+		fields["accepts_kind"] = acceptsKindDir
+		fields["extra_menu"] = true
+		fields["summary"] = "解包 APK、查询 Smali 指令"
+		pkgDir := writeManifest(t, root, "apk-tool", fields)
+		writeExecFile(t, filepath.Join(pkgDir, "bin", "hello"), "#!/bin/sh\nexit 0\n")
+
+		packages, scanErrs := Scan(root)
+		if len(scanErrs) != 0 || len(packages) != 1 {
+			t.Fatalf("期望 1 包 / 0 错误，得到 %d / %d：%v", len(packages), len(scanErrs), scanErrs)
+		}
+		pkg := packages[0]
+		if want := []string{".apk", ".apks"}; !reflect.DeepEqual(pkg.Accepts, want) {
+			t.Errorf("Accepts = %v，期望 %v", pkg.Accepts, want)
+		}
+		if pkg.AcceptsKind != acceptsKindDir {
+			t.Errorf("AcceptsKind = %q，期望 %q", pkg.AcceptsKind, acceptsKindDir)
+		}
+		if !pkg.ExtraMenu {
+			t.Error("ExtraMenu = false，期望 true")
+		}
+		if pkg.Summary != "解包 APK、查询 Smali 指令" {
+			t.Errorf("Summary = %q", pkg.Summary)
+		}
+		if !pkg.MatchesEntry("xxx.apk", true) || pkg.MatchesEntry("xxx.apk", false) {
+			t.Error("显式 accepts_kind=dir 的匹配行为不正确")
+		}
+	})
+
+	t.Run("缺省值", func(t *testing.T) {
+		root := t.TempDir()
+		pkgDir := writeManifest(t, root, "plain", validManifestFields("plain"))
+		writeExecFile(t, filepath.Join(pkgDir, "bin", "hello"), "#!/bin/sh\nexit 0\n")
+
+		packages, scanErrs := Scan(root)
+		if len(scanErrs) != 0 || len(packages) != 1 {
+			t.Fatalf("期望 1 包 / 0 错误，得到 %d / %d：%v", len(packages), len(scanErrs), scanErrs)
+		}
+		pkg := packages[0]
+		if len(pkg.Accepts) != 0 {
+			t.Errorf("Accepts = %v，期望空", pkg.Accepts)
+		}
+		// accepts_kind 缺省按 file 归一化，调用方无需再判空串。
+		if pkg.AcceptsKind != acceptsKindFile {
+			t.Errorf("AcceptsKind = %q，期望缺省 %q", pkg.AcceptsKind, acceptsKindFile)
+		}
+		if pkg.ExtraMenu {
+			t.Error("ExtraMenu = true，期望缺省 false")
+		}
+		if pkg.Summary != "" {
+			t.Errorf("Summary = %q，期望空", pkg.Summary)
+		}
+		if pkg.MatchesEntry("a.apk", false) {
+			t.Error("Accepts 为空时不应匹配任何条目")
+		}
+	})
+
+	t.Run("超长 summary 不设硬限（PN-01 负责截断）", func(t *testing.T) {
+		root := t.TempDir()
+		fields := validManifestFields("chatty")
+		fields["summary"] = strings.Repeat("长", 200)
+		pkgDir := writeManifest(t, root, "chatty", fields)
+		writeExecFile(t, filepath.Join(pkgDir, "bin", "hello"), "#!/bin/sh\nexit 0\n")
+
+		packages, scanErrs := Scan(root)
+		if len(scanErrs) != 0 || len(packages) != 1 {
+			t.Fatalf("超长 summary 不应导致扫描失败：%v", scanErrs)
+		}
+		if packages[0].Summary != fields["summary"] {
+			t.Error("summary 应原样保留")
+		}
+	})
+}
+
+// TestManifestAcceptsKindValid 覆盖 accepts_kind 的三个合法取值与归一化。
+func TestManifestAcceptsKindValid(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "缺省", raw: "", want: acceptsKindFile},
+		{name: "file", raw: acceptsKindFile, want: acceptsKindFile},
+		{name: "dir", raw: acceptsKindDir, want: acceptsKindDir},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fields := validManifestFields("kind-check")
+			fields["accepts_kind"] = tc.raw
+			pkgDir := writeManifest(t, root, "kind-check", fields)
+			writeExecFile(t, filepath.Join(pkgDir, "bin", "hello"), "#!/bin/sh\nexit 0\n")
+
+			packages, scanErrs := Scan(root)
+			if len(scanErrs) != 0 || len(packages) != 1 {
+				t.Fatalf("合法 accepts_kind 不应被跳过：%v", scanErrs)
+			}
+			if got := packages[0].AcceptsKind; got != tc.want {
+				t.Errorf("AcceptsKind = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestManifestExtensionValidation 覆盖非法 accepts/accepts_kind 的拒绝。
+func TestManifestExtensionValidation(t *testing.T) {
+	cases := []struct {
+		name         string
+		mutate       func(fields map[string]any)
+		wantFragment string
+	}{
+		{
+			name:         "accepts 无点",
+			mutate:       func(fields map[string]any) { fields["accepts"] = []string{"apk"} },
+			wantFragment: "accepts",
+		},
+		{
+			name:         "accepts 大写",
+			mutate:       func(fields map[string]any) { fields["accepts"] = []string{".APK"} },
+			wantFragment: "accepts",
+		},
+		{
+			name:         "accepts 空项",
+			mutate:       func(fields map[string]any) { fields["accepts"] = []string{".apk", ""} },
+			wantFragment: "accepts",
+		},
+		{
+			name:         "accepts 仅一个点",
+			mutate:       func(fields map[string]any) { fields["accepts"] = []string{"."} },
+			wantFragment: "accepts",
+		},
+		{
+			name:         "accepts_kind 非法值",
+			mutate:       func(fields map[string]any) { fields["accepts_kind"] = "both" },
+			wantFragment: "accepts_kind",
+		},
+		{
+			name:         "accepts_kind 大写",
+			mutate:       func(fields map[string]any) { fields["accepts_kind"] = "FILE" },
+			wantFragment: "accepts_kind",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			fields := validManifestFields("bad-option")
+			tc.mutate(fields)
+			pkgDir := writeManifest(t, root, "bad-option", fields)
+			writeExecFile(t, filepath.Join(pkgDir, "bin", "hello"), "#!/bin/sh\nexit 0\n")
+
+			packages, scanErrs := Scan(root)
+			if len(packages) != 0 || len(scanErrs) != 1 {
+				t.Fatalf("非法扩展字段应跳过，得到 %d 包 / %d 错误", len(packages), len(scanErrs))
 			}
 			if !strings.Contains(scanErrs[0].Reason, tc.wantFragment) {
 				t.Errorf("Reason = %q，应包含 %q", scanErrs[0].Reason, tc.wantFragment)

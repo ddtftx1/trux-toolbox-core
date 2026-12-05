@@ -65,6 +65,20 @@ func writeShellScript(t *testing.T, path, body string) {
 	writeExecFile(t, path, "#!"+shell+"\n"+body)
 }
 
+// writeValidPack 写入一个能通过扫描的包（manifest + 可执行 bin/hello），返回包目录。
+// order 为 0 表示不写 order 字段（取默认值）。
+func writeValidPack(t *testing.T, root, dirName, name string, order int) string {
+	t.Helper()
+
+	fields := validManifestFields(name)
+	if order != 0 {
+		fields["order"] = order
+	}
+	pkgDir := writeManifest(t, root, dirName, fields)
+	writeExecFile(t, filepath.Join(pkgDir, "bin", "hello"), "#!/bin/sh\nexit 0\n")
+	return pkgDir
+}
+
 // writeTestPack 写入 manifest 与 bin/hello 脚本，再用 Scan 取回 Package。
 func writeTestPack(t *testing.T, root, dirName, scriptBody string, timeoutSec int) Package {
 	t.Helper()

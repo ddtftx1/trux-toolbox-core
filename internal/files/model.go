@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ddtftx1/trux-toolbox-core/internal/packs"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
 
@@ -38,6 +39,12 @@ type Options struct {
 	// SelectMode 为 true 时进入 FM-15 选择模式：Enter 选中文件并返回路径，
 	// Esc 取消（供校验文件/解压缩文件模块调用）。
 	SelectMode bool
+	// Extensions 是可用于「扩展…」的已启用附加包。
+	// app 已按 disabled/accepts 预过滤；files 只做 MatchesEntry 匹配。
+	Extensions []packs.Package
+	// RunExtension 在用户选中扩展包时调用，返回 tea.Cmd。
+	// selected 为多选集合（绝对路径，已排序）或单文件；multi 表示是否多选模式。
+	RunExtension func(pkg packs.Package, dir string, selected []string, multi bool) tea.Cmd
 }
 
 // SelectedMsg 是 FM-15 选择模式在文件上按 Enter 后返回的消息。
@@ -70,6 +77,8 @@ const (
 	screenPreview
 	// screenEditorMissing 是编辑器缺失提示屏（ED-02）。
 	screenEditorMissing
+	// screenExtensions 是扩展包选择屏（K-EXT，CHG-005）。
+	screenExtensions
 	// screenOp 是长任务进度屏（U-05）。
 	screenOp
 )
@@ -121,6 +130,7 @@ type Model struct {
 	location      *locationState
 	preview       *previewState
 	editorMissing *editorMissingState
+	extension     *extensionState
 
 	spaceSeq         int
 	pendingSpace     bool
@@ -326,6 +336,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.handlePreviewKey(msg)
 	case screenEditorMissing:
 		return m.handleEditorMissingKey(msg)
+	case screenExtensions:
+		return m.handleExtensionsKey(msg)
 	case screenOp:
 		if msg.String() == "ctrl+c" {
 			m.cancelOp()
@@ -652,6 +664,12 @@ func (m *Model) Context() string {
 		return contextPreview
 	case screenEditorMissing:
 		return contextEditor
+	case screenExtensions:
+		if m.extension != nil {
+			// K-EXT-01：顶栏「扩展 <文件名>」；净化后由 app 顶栏按宽度截断。
+			return ui.Sanitize(extensionContextText(m.extension.entry.Name))
+		}
+		return ui.Sanitize(m.dir)
 	case screenOp:
 		if m.op != nil {
 			return contextRoot + " / " + m.op.title
@@ -704,6 +722,8 @@ func (m *Model) Hints() []ui.Hint {
 		return previewHints()
 	case screenEditorMissing:
 		return editorMissingHints()
+	case screenExtensions:
+		return extensionHints()
 	case screenOp:
 		return opHints()
 	default:
@@ -748,6 +768,8 @@ func (m *Model) viewRows(width, height int) []viewRow {
 		rows = m.previewRows(width, height)
 	case screenEditorMissing:
 		rows = m.editorMissingRows(width, height)
+	case screenExtensions:
+		rows = m.extensionRows(width, height)
 	case screenOp:
 		rows = m.opRows(width, height)
 	default:

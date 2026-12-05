@@ -12,7 +12,9 @@ const (
 	scanReasonMissingDisplay     = "display 不能为空"
 	scanReasonMissingVersion     = "version 不能为空"
 	scanReasonBadTimeout         = "timeout_sec 必须在 %d..%d 秒之间，实际为 %d"
-	scanReasonDuplicateName      = "包名 %q 与目录 %q 重复，已在后者登记"
+	scanReasonBadAccept          = "accepts 扩展名不合法（必须小写、以 . 开头、点后有内容）：%q"
+	scanReasonBadAcceptsKind     = `accepts_kind 只能是 "file" 或 "dir"，实际为 %q`
+	scanReasonDuplicateName      = "包名 %q 重复：按 order 取目录 %q 为生效项"
 	scanReasonMissingEntry       = "entry 不能为空"
 	scanReasonAbsoluteEntry      = "entry 必须是相对包目录的路径"
 	scanReasonEscapingEntry      = "entry 不得包含 .. 或越出包目录"

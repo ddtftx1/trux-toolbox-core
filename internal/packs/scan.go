@@ -34,6 +34,9 @@ const (
 	// 上限同时避免 time.Duration 溢出为负、或被写成事实上的「永不超时」（SPEC PK-02/PK-13）。
 	minTimeoutSec = 1
 	maxTimeoutSec = 3600
+	// acceptsKindFile / acceptsKindDir 是 manifest.accepts_kind 的合法取值（PACKAGING 第 4 节）。
+	acceptsKindFile = "file"
+	acceptsKindDir  = "dir"
 )
 
 // namePattern 是 manifest.name 的合法格式（PACKAGING 第 4 节）。
@@ -53,6 +56,15 @@ type Manifest struct {
 	TimeoutSec int      `json:"timeout_sec"`
 	Order      int      `json:"order"`
 	Requires   []string `json:"requires"`
+	// Accepts 是接受的扩展名（小写带点，如 [".apk", ".apks"]），决定包出现在
+	// 文件管理器「扩展…」菜单的哪些条目上（PK-09）；空数组 = 不进「扩展…」菜单。
+	Accepts []string `json:"accepts"`
+	// AcceptsKind 是接受的文件类型："file"（默认，普通文件）或 "dir"（目录名后缀）。
+	AcceptsKind string `json:"accepts_kind"`
+	// ExtraMenu 为 true 时额外在主菜单一级追加独立入口（PK-08）。
+	ExtraMenu bool `json:"extra_menu"`
+	// Summary 是一句话用途说明，显示在「附加包管理」列表第 2 行（PN-01）。
+	Summary string `json:"summary"`
 }
 
 // ScanError 描述一个被跳过的包（或其 manifest）及原因。
@@ -93,6 +105,53 @@ func (p Package) EntryPath() string {
 	return filepath.Join(p.Dir, entry)
 }
 
+// MatchesEntry 按 PACKAGING 第 4 节 PK-09 规则判断包是否接受该条目。
+//
+// 规则（与文档一字不差）：
+//   - Accepts 为空 → 永远不匹配（该包不进「扩展…」菜单）；
+//   - accepts_kind 决定匹配文件还是目录：""/"file" 只匹配普通文件，"dir" 只匹配目录，
+//     两者互不匹配（目录包不匹配普通文件，文件包不匹配目录）；
+//   - 只取名字最后一段扩展名并转小写比较：a.tar.gz → .gz（不是 .tar.gz）；
+//   - 无扩展名的条目（README、Makefile）永远不匹配；
+//   - 隐藏文件 .env 的扩展名按「无扩展名」处理，不匹配 .env；
+//   - 匹配是字符串相等，不支持通配符。
+//
+// 已停用的包由调用方（app）在调用前按 packs.json 过滤，本方法只做 accepts 匹配。
+func (p Package) MatchesEntry(name string, isDir bool) bool {
+	if len(p.Accepts) == 0 {
+		return false
+	}
+	// accepts_kind 缺省为 file；校验阶段只允许 ""/"file"/"dir"，这里对手工构造的
+	// 未知值按 file 处理（Scan 出来的包不会出现未知值）。
+	if wantDir := p.AcceptsKind == acceptsKindDir; wantDir != isDir {
+		return false
+	}
+
+	ext := lastLowerExtension(name)
+	if ext == "" {
+		return false
+	}
+	for _, accept := range p.Accepts {
+		if accept == ext {
+			return true
+		}
+	}
+	return false
+}
+
+// lastLowerExtension 返回条目名最后一段扩展名（小写、含点）；无扩展名或隐藏文件返回 ""。
+//
+// 只取最后一段：a.tar.gz → .gz。隐藏文件（.env）的点在首位，按无扩展名处理；
+// 以点结尾的名字（a.）也没有有效扩展名。
+func lastLowerExtension(name string) string {
+	base := filepath.Base(name)
+	dot := strings.LastIndexByte(base, '.')
+	if dot <= 0 || dot == len(base)-1 {
+		return ""
+	}
+	return strings.ToLower(base[dot:])
+}
+
 // SortKey 返回主菜单排序键：order 升序，同 order 按 name 升序（PK-03）。
 func (p Package) SortKey() (order int, name string) {
 	return p.Order, p.Name
@@ -127,16 +186,56 @@ func DefaultDir() string {
 // 规则（PACKAGING 第 4 节，一条都不省）：
 //   - schema == 1；
 //   - name 匹配 ^[a-z][a-z0-9-]{1,31}$；
-//   - name 全局唯一（重复项进 ScanError，不静默并列）；
+//   - name 全局唯一（重复项按 order 取生效项，其余进 ScanError，不静默并列）；
 //   - entry 不得为绝对路径、不得含 ..，解析后仍在包目录内；
 //   - entry 必须是包目录内存在且可执行的普通文件；
 //   - timeout_sec 合法范围 1..3600（0/缺省取 30s）；
 //   - manifest.json 不得超过 maxManifestBytes；
+//   - accepts / accepts_kind 合法（PACKAGING 第 4 节）；
 //   - requires 中任一命令 exec.LookPath 失败时保留该包，但标记 Unavailable 并记录缺失项。
 //
 // 单个包坏掉不影响其他包；packsDir 不存在（干净的首次安装）返回空结果且不报错。
 // 返回的包按 order 升序、同 order 按 name 升序排列。
+//
+// 本函数只返回「生效且有效」的包，是既有调用方的兼容入口；需要展示无效/重复包
+// （附加包管理列表）时用 ScanInstalled。
 func Scan(packsDir string) ([]Package, []ScanError) {
+	installed, scanErrs := ScanInstalled(packsDir)
+	var packages []Package
+	for i := range installed {
+		if installed[i].Package != nil && !installed[i].Duplicate {
+			packages = append(packages, *installed[i].Package)
+		}
+	}
+	return packages, scanErrs
+}
+
+// Installed 是「附加包管理」列表（PN）的一条：每个包目录一条，含无效与重复包。
+//
+//   - Package 非 nil 表示该目录的 manifest 有效且是同名包中的生效项；
+//   - Err 非 nil 表示该目录无效（清单损坏/缺 entry 等）或同名重复，此时 Package 为 nil；
+//   - Duplicate 为 true 表示该目录与另一个目录声明了相同 name，且按 order 不是生效项；
+//     条目仍返回，供管理界面展示 `* 重复` 并按目录删除（PACKAGING 4.3）。
+type Installed struct {
+	DirName   string
+	Dir       string
+	Package   *Package
+	Err       *ScanError
+	Duplicate bool
+}
+
+// ScanInstalled 扫描 packsDir，每个包目录都返回一条 Installed（含无效/重复包）。
+//
+// 与 Scan 的区别：Scan 只返回生效且有效的包，供主菜单/扩展菜单使用；本函数额外
+// 返回无效清单与重复 name 的目录，供「附加包管理」列表展示与删除（PN-01/PN-02）。
+//
+// 重复 name 的处理（PACKAGING 4.3）：按 order 取首个生效（同 order 取目录名小者），
+// 其余标 Duplicate 且 Err 指向重复原因。返回的 ScanError 与 Scan 完全一致（全量原因）。
+//
+// 排序：生效包按 order 升序、同 order 按 name 升序；无效/重复包按目录名升序，
+// 保证 PN 列表显示顺序稳定。
+// 边界：packsDir 不存在返回 nil,nil；散落文件忽略；指向目录的符号链接照旧接受。
+func ScanInstalled(packsDir string) ([]Installed, []ScanError) {
 	if strings.TrimSpace(packsDir) == "" {
 		return nil, nil
 	}
@@ -155,43 +254,142 @@ func Scan(packsDir string) ([]Package, []ScanError) {
 		return nil, []ScanError{{Path: absDir, Reason: fmt.Sprintf(scanReasonReadPacksDir, err)}}
 	}
 
-	var packages []Package
-	var scanErrs []ScanError
-	seenNames := make(map[string]string, len(entries))
+	// 第一遍：逐目录扫描，先拿到 manifest 有效性与原始 Package（尚未判重）。
+	scanned := make([]scannedPack, 0, len(entries))
 	for _, entry := range entries {
 		if !isPackDir(absDir, entry) {
 			// packs 目录下散落的普通文件不是包，忽略。
 			continue
 		}
 		pkg, scanErr := scanOnePack(absDir, entry.Name())
+		item := scannedPack{
+			dirName: entry.Name(),
+			dir:     filepath.Join(absDir, entry.Name()),
+		}
 		if scanErr != nil {
-			scanErrs = append(scanErrs, *scanErr)
-			continue
+			item.scanErr = scanErr
+		} else {
+			item.pkg = &pkg
 		}
-		// manifest.name 是包的唯一标识（PACKAGING 第 4 节）：重复项不能静默并列，
-		// 否则主菜单会出现两个同名入口，排序也不稳定（PK-05 要求跳过原因可见）。
-		if previousDir, ok := seenNames[pkg.Name]; ok {
-			scanErrs = append(scanErrs, ScanError{
-				Name:   entry.Name(),
-				Path:   filepath.Join(pkg.Dir, manifestFilename),
-				Reason: fmt.Sprintf(scanReasonDuplicateName, pkg.Name, previousDir),
-			})
-			continue
-		}
-		seenNames[pkg.Name] = entry.Name()
-		packages = append(packages, pkg)
+		scanned = append(scanned, item)
 	}
 
-	sort.Slice(packages, func(i, j int) bool {
-		leftOrder, leftName := packages[i].SortKey()
-		rightOrder, rightName := packages[j].SortKey()
-		if leftOrder != rightOrder {
-			return leftOrder < rightOrder
+	// 第二遍：判重后组装 Installed 与 ScanError（错误顺序仍按目录名，稳定可测）。
+	duplicates := resolveDuplicateNames(scanned)
+	var installed []Installed
+	var scanErrs []ScanError
+	for i := range scanned {
+		item := &scanned[i]
+		switch {
+		case item.scanErr != nil:
+			scanErrs = append(scanErrs, *item.scanErr)
+			installed = append(installed, Installed{
+				DirName: item.dirName,
+				Dir:     item.dir,
+				Err:     item.scanErr,
+			})
+		case duplicates[i] != "":
+			// manifest.name 是包的唯一标识（PACKAGING 第 4 节）：重复项不能静默并列，
+			// 也不能静默丢弃——管理列表要能看到它并允许删除（PACKAGING 4.3/PK-05）。
+			dupErr := &ScanError{
+				Name:   item.dirName,
+				Path:   filepath.Join(item.dir, manifestFilename),
+				Reason: fmt.Sprintf(scanReasonDuplicateName, item.pkg.Name, duplicates[i]),
+			}
+			scanErrs = append(scanErrs, *dupErr)
+			installed = append(installed, Installed{
+				DirName:   item.dirName,
+				Dir:       item.dir,
+				Err:       dupErr,
+				Duplicate: true,
+			})
+		default:
+			installed = append(installed, Installed{
+				DirName: item.dirName,
+				Dir:     item.dir,
+				Package: item.pkg,
+			})
 		}
-		return leftName < rightName
-	})
+	}
 
-	return packages, scanErrs
+	sortInstalled(installed)
+	return installed, scanErrs
+}
+
+// scannedPack 是扫描第一遍的中间结果：目录信息 + 有效 Package 或无效原因。
+type scannedPack struct {
+	dirName string
+	dir     string
+	pkg     *Package
+	scanErr *ScanError
+}
+
+// resolveDuplicateNames 按 PACKAGING 4.3 为同名包选出生效项。
+//
+// 返回 map：键是 scanned 下标，值是该下标对应目录「被谁取代」的生效目录名。
+// 生效项不出现在 map 中；无重复的包也不出现。选取规则：order 升序，同 order 取目录名小者。
+func resolveDuplicateNames(scanned []scannedPack) map[int]string {
+	type candidate struct {
+		index   int
+		order   int
+		dirName string
+	}
+	byName := make(map[string][]candidate)
+	for i := range scanned {
+		pkg := scanned[i].pkg
+		if pkg == nil {
+			continue
+		}
+		byName[pkg.Name] = append(byName[pkg.Name], candidate{
+			index:   i,
+			order:   pkg.Order,
+			dirName: scanned[i].dirName,
+		})
+	}
+
+	duplicates := make(map[int]string)
+	for _, candidates := range byName {
+		if len(candidates) < 2 {
+			continue
+		}
+		winner := candidates[0]
+		for _, current := range candidates[1:] {
+			if current.order < winner.order ||
+				(current.order == winner.order && current.dirName < winner.dirName) {
+				winner = current
+			}
+		}
+		for _, current := range candidates {
+			if current.index == winner.index {
+				continue
+			}
+			duplicates[current.index] = winner.dirName
+		}
+	}
+	return duplicates
+}
+
+// sortInstalled 排序 PN 列表：生效包按 order/name 在前，无效/重复包按目录名在后。
+func sortInstalled(installed []Installed) {
+	sort.SliceStable(installed, func(i, j int) bool {
+		left, right := installed[i], installed[j]
+		leftActive := left.Package != nil && !left.Duplicate
+		rightActive := right.Package != nil && !right.Duplicate
+		if leftActive != rightActive {
+			return leftActive
+		}
+		if leftActive {
+			leftOrder, leftName := left.Package.SortKey()
+			rightOrder, rightName := right.Package.SortKey()
+			if leftOrder != rightOrder {
+				return leftOrder < rightOrder
+			}
+			if leftName != rightName {
+				return leftName < rightName
+			}
+		}
+		return left.DirName < right.DirName
+	})
 }
 
 // isPackDir 判断一个目录项是否是包目录（允许指向目录的软链，便于本地开发安装）。
@@ -252,6 +450,9 @@ func scanOnePack(packsDir, dirName string) (Package, *ScanError) {
 	if manifest.Order == 0 {
 		manifest.Order = defaultOrder
 	}
+	if manifest.AcceptsKind == "" {
+		manifest.AcceptsKind = acceptsKindFile
+	}
 
 	missing := missingCommands(manifest.Requires)
 	return Package{
@@ -275,6 +476,19 @@ func validateManifest(pkgDir string, manifest *Manifest) string {
 	}
 	if manifest.Version == "" {
 		return scanReasonMissingVersion
+	}
+	// accepts 每项必须小写、以 "." 开头、点后有内容（PACKAGING 第 4 节）；
+	// 空数组合法（= 不进「扩展…」菜单）。
+	for _, accept := range manifest.Accepts {
+		if accept == "" || !strings.HasPrefix(accept, ".") || len(accept) < 2 ||
+			accept != strings.ToLower(accept) {
+			return fmt.Sprintf(scanReasonBadAccept, accept)
+		}
+	}
+	switch manifest.AcceptsKind {
+	case "", acceptsKindFile, acceptsKindDir:
+	default:
+		return fmt.Sprintf(scanReasonBadAcceptsKind, manifest.AcceptsKind)
 	}
 	// timeout_sec 合法范围 1..3600；0/缺省走默认 30s。超范围直接拒绝，
 	// 防止 time.Duration(sec)*time.Second 溢出为负后被当成「无超时」。

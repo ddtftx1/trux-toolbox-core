@@ -7,5 +7,7 @@
   "args": [],
   "timeout_sec": 30,
   "order": 100,
-  "requires": []
+  "requires": [],
+  "extra_menu": true,
+  "summary": "演示附加包的骨架示例"
 }

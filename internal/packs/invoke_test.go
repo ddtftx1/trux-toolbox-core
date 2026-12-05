@@ -471,3 +471,36 @@ func TestNewCommandReleaseTruncated(t *testing.T) {
 		t.Errorf("Response.OK = false")
 	}
 }
+
+// TestInvokeWithContext 端到端验证 context 真的随请求行到达附加包（PK-19）。
+func TestInvokeWithContext(t *testing.T) {
+	root := t.TempDir()
+	pkg := writeTestPack(t, root, "ctx", `read -r req
+case "$req" in
+  *'"context":{"source":"fm","dir":"/sdcard/Download","selected":'*)
+    printf '{"schema":1,"ok":true,"exit":0}\n'
+    ;;
+  *)
+    printf '{"schema":1,"ok":false,"exit":2,"error":"unexpected context"}\n'
+    ;;
+esac
+`, 30)
+
+	req := Request{
+		Schema: schemaVersion,
+		Op:     opInvoke,
+		Cwd:    root,
+		Context: &InvokeContext{
+			Source:   InvokeSourceFM,
+			Dir:      "/sdcard/Download",
+			Selected: []string{"/sdcard/Download/a.csv", "/sdcard/Download/b.csv"},
+		},
+	}
+	resp, stderrTail, err := Invoke(context.Background(), pkg, req)
+	if err != nil {
+		t.Fatalf("Invoke 失败：%v（stderr：%s）", err, stderrTail)
+	}
+	if !resp.OK {
+		t.Fatalf("附加包未收到预期 context：error=%q", resp.Error)
+	}
+}

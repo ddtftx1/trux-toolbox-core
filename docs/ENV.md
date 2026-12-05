@@ -25,8 +25,8 @@
 | `tar` | GNU tar 1.35 | 支持 `--zstd` |
 | `zstd` | 已安装 1.6.0 | |
 | `libarchive` | 已安装 3.8.11 | `bsdtar` 未安装 |
-| `7zip`（包名） | 可安装，未装 | `apt-cache search 7z` → 包名是 **`7zip`**；**不是** `p7zip`（`p7zip` 无 Candidate） |
-| `unrar` | 可安装 7.3.2，未装 | |
+| `7zip`（包名） | **已安装**（2026-12-05 复测） | `7zz` = 24.08+；包名是 **`7zip`**，**不是** `p7zip`（`p7zip` 无 Candidate）|
+| `unrar` | **已安装**（2026-12-05 复测） | `unrar` 7.x |
 | `termux-open` | **存在** | termux-api 已装 |
 | `termux-clipboard-set` | **存在** | termux-api 已装 |
 | `mpv` | 不存在 | 属附加包，不在主包范围 |
@@ -108,3 +108,22 @@ resolver := &net.Resolver{
 
 - 用户无 PC，仅手机 + Termux。
 - 用户另有 AI 工具链；本仓库的**提示词是交付物**，实现由用户在别处完成。
+
+## E-10 TLS 根证书（与 E-04 同源，最容易被漏掉的一条）
+
+静态链接的 Go 二进制**同样拿不到 CA 证书**，失效机制和 E-04 完全一样：不经过 Android 的 bionic 动态链接器，因此不走 Termux 对 `/etc` 的路径重定向。
+
+| 事实 | 实测值 |
+|---|---|
+| `/etc` 是什么 | 符号链接 → `/system/etc` |
+| `/etc/ssl/certs` 是否存在 | **不存在** |
+| Termux 真实 CA 位置 | **`$PREFIX/etc/tls/cert.pem`**（189475 字节） |
+| `SSL_CERT_FILE` 环境变量 | Termux 的 profile **不设置** |
+| `/system/etc/security/cacerts` | 存在，但为 Android per-cert DER 目录，Go 不读 |
+| `x509.SystemCertPool()` 在真机上的结果 | 空池 → 一切 TLS 握手报 `x509: certificate signed by unknown authority` |
+
+**后果**：任何走 HTTPS 的功能（下载、镜像同步时间、DoH）在真机上全部失败，而 `curl` 因为读得到 `$PREFIX/etc/tls/cert.pem` 却一切正常。**用 curl 验证会误判为「网络没问题、是程序 bug」**，反过来也容易误判成「网络问题」。
+
+**约束**：所有 `&http.Transport{}` 必须显式注入 `TLSClientConfig: &tls.Config{RootCAs: netcert.Pool()}`，**不得依赖 `x509.SystemCertPool()` 返回可用根证书**。实现见 `internal/netcert`。
+
+**为什么测试抓不到**：单测全用 `httptest.NewServer`（明文 HTTP），proot Ubuntu 又有完整的 `/etc/ssl/certs`，因此 CI 与本地 `go test` 永远绿。**只有真机跑二进制并发一次真实 HTTPS 请求才能暴露。**

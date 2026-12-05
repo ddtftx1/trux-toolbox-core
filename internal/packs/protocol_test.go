@@ -4,6 +4,7 @@ package packs
 import (
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -132,6 +133,145 @@ func TestParseResultBraceInsideJSON(t *testing.T) {
 	if resp.Error != "bad { token {{{" {
 		t.Errorf("Response.Error = %q", resp.Error)
 	}
+}
+
+// TestRequestContextJSON 覆盖 context 的 JSON 往返、omitempty、nil 安全与旧请求兼容（PK-19）。
+func TestRequestContextJSON(t *testing.T) {
+	fullReq := Request{
+		Schema: schemaVersion,
+		Op:     opInvoke,
+		Argv:   []string{"--flag"},
+		Env:    map[string]string{"TERM": "xterm-256color"},
+		Cwd:    "/data/data/com.termux/files/home",
+		Context: &InvokeContext{
+			Source:   InvokeSourceFM,
+			Dir:      "/sdcard/Download",
+			Selected: []string{"/sdcard/Download/a.csv"},
+		},
+	}
+
+	t.Run("带 context 往返", func(t *testing.T) {
+		line, err := encodeRequestLine(fullReq)
+		if err != nil {
+			t.Fatalf("编码带 context 的请求失败：%v", err)
+		}
+		if !strings.Contains(string(line), `"context"`) {
+			t.Fatalf("请求 JSON 应包含 context：%q", line)
+		}
+		if !strings.HasSuffix(string(line), "\n") || strings.Count(strings.TrimSuffix(string(line), "\n"), "\n") != 0 {
+			t.Fatalf("请求必须是单行 JSON：%q", line)
+		}
+
+		decoded := decodeRequestLine(t, line)
+		if decoded.Schema != schemaVersion || decoded.Op != opInvoke {
+			t.Errorf("编解码后 schema/op 被改变：%+v", decoded)
+		}
+		if decoded.Cwd != fullReq.Cwd {
+			t.Errorf("Cwd = %q，期望 %q", decoded.Cwd, fullReq.Cwd)
+		}
+		if !reflect.DeepEqual(decoded.Argv, fullReq.Argv) {
+			t.Errorf("Argv = %v，期望 %v", decoded.Argv, fullReq.Argv)
+		}
+		if !reflect.DeepEqual(decoded.Env, fullReq.Env) {
+			t.Errorf("Env = %v，期望 %v", decoded.Env, fullReq.Env)
+		}
+		if decoded.Context == nil {
+			t.Fatal("Context 不应为 nil")
+		}
+		if decoded.Context.Source != InvokeSourceFM {
+			t.Errorf("Context.Source = %q，期望 %q", decoded.Context.Source, InvokeSourceFM)
+		}
+		if decoded.Context.Dir != "/sdcard/Download" {
+			t.Errorf("Context.Dir = %q", decoded.Context.Dir)
+		}
+		if want := []string{"/sdcard/Download/a.csv"}; !reflect.DeepEqual(decoded.Context.Selected, want) {
+			t.Errorf("Context.Selected = %v，期望 %v", decoded.Context.Selected, want)
+		}
+		if decoded.Context.Multi {
+			t.Error("Context.Multi = true，期望 false")
+		}
+		// Multi=false 走 omitempty，不应出现在 JSON 里。
+		if strings.Contains(string(line), `"multi"`) {
+			t.Errorf("Multi=false 时应省略 multi 字段：%q", line)
+		}
+	})
+
+	t.Run("菜单来源与多选", func(t *testing.T) {
+		req := Request{
+			Schema: schemaVersion,
+			Op:     opInvoke,
+			Cwd:    "/tmp",
+			Context: &InvokeContext{
+				Source: InvokeSourceMenu,
+				Multi:  true,
+			},
+		}
+		line, err := encodeRequestLine(req)
+		if err != nil {
+			t.Fatalf("编码失败：%v", err)
+		}
+		if !strings.Contains(string(line), `"source":"menu"`) {
+			t.Errorf("应包含 menu 来源：%q", line)
+		}
+		if !strings.Contains(string(line), `"multi":true`) {
+			t.Errorf("多选时 Multi 应出现且为 true：%q", line)
+		}
+		if strings.Contains(string(line), `"dir"`) || strings.Contains(string(line), `"selected"`) {
+			t.Errorf("空 Dir/Selected 应被省略：%q", line)
+		}
+	})
+
+	t.Run("未设置 context 时省略", func(t *testing.T) {
+		line, err := encodeRequestLine(Request{Schema: schemaVersion, Op: opInvoke})
+		if err != nil {
+			t.Fatalf("编码失败：%v", err)
+		}
+		if strings.Contains(string(line), `"context"`) {
+			t.Errorf("Context 为 nil 时不应输出 context 字段：%q", line)
+		}
+	})
+
+	t.Run("旧主包请求（无 context 字段）兼容", func(t *testing.T) {
+		const oldRequest = `{"schema":1,"op":"invoke","argv":[],"env":{},"cwd":"/tmp"}`
+		decoded := decodeRequestLine(t, []byte(oldRequest))
+		if decoded.Context != nil {
+			t.Errorf("旧请求的 Context = %+v，期望 nil", decoded.Context)
+		}
+		if decoded.Schema != schemaVersion || decoded.Op != opInvoke {
+			t.Errorf("旧请求解析结果异常：%+v", decoded)
+		}
+	})
+
+	t.Run("normalized 不改变 schema 与 context", func(t *testing.T) {
+		normalized := fullReq.normalized()
+		if normalized.Schema != schemaVersion {
+			t.Errorf("normalized.Schema = %d，期望 %d", normalized.Schema, schemaVersion)
+		}
+		if normalized.Context == nil {
+			t.Fatal("normalized 不应丢弃 Context")
+		}
+		if normalized.Context.Source != InvokeSourceFM {
+			t.Errorf("normalized.Context.Source = %q", normalized.Context.Source)
+		}
+
+		empty := Request{}.normalized()
+		if empty.Schema != schemaVersion || empty.Op != opInvoke {
+			t.Errorf("空请求 normalized = %+v", empty)
+		}
+		if empty.Context != nil {
+			t.Errorf("空请求的 Context = %+v，期望 nil", empty.Context)
+		}
+	})
+}
+
+// decodeRequestLine 把请求行解码为 Request。
+func decodeRequestLine(t *testing.T, line []byte) Request {
+	t.Helper()
+	var req Request
+	if err := json.Unmarshal(line, &req); err != nil {
+		t.Fatalf("解码请求失败：%v（原文：%q）", err, line)
+	}
+	return req
 }
 
 // TestParseResultLongLine 覆盖超长行（大量 {）下仍能解析，且回退有界。

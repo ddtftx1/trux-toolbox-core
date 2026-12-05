@@ -187,10 +187,15 @@ func backupBrokenConfig(dir string) {
 	_ = os.WriteFile(filepath.Join(dir, configFileName+configBrokenSuffix), data, mode)
 }
 
-// readConfigDoc 读取原始文档；文件不存在或损坏时返回空文档。
+// readConfigDoc 读取 config.json 的原始文档；文件不存在或损坏时返回空文档。
 func readConfigDoc(dir string) map[string]json.RawMessage {
+	return readJSONDoc(dir, configFileName)
+}
+
+// readJSONDoc 读取 dir 下指定 JSON 文件的原始文档；不存在或损坏时返回空文档。
+func readJSONDoc(dir, fileName string) map[string]json.RawMessage {
 	doc := map[string]json.RawMessage{}
-	data, err := os.ReadFile(filepath.Join(dir, configFileName))
+	data, err := os.ReadFile(filepath.Join(dir, fileName))
 	if err != nil {
 		return doc
 	}
@@ -229,14 +234,19 @@ func mergeSection(doc map[string]json.RawMessage, key string, value any) error {
 	return nil
 }
 
-// writeConfigDoc 原子写入 JSON 文档：保留原文件权限、跟随符号链接写真实目标、
-// 文件与目录都 fsync。
+// writeConfigDoc 原子写入 config.json（实现见 writeJSONDoc）。
 func writeConfigDoc(dir string, doc map[string]json.RawMessage) error {
+	return writeJSONDoc(dir, configFileName, doc)
+}
+
+// writeJSONDoc 原子写入 dir 下的 JSON 文档：保留原文件权限、跟随符号链接写真实目标、
+// 文件与目录都 fsync。
+func writeJSONDoc(dir, fileName string, doc map[string]json.RawMessage) error {
 	data, err := json.Marshal(doc)
 	if err != nil {
 		return err
 	}
-	target := filepath.Join(dir, configFileName)
+	target := filepath.Join(dir, fileName)
 	writePath := target
 	mode := os.FileMode(0o600)
 	if info, statErr := os.Lstat(target); statErr == nil {
@@ -254,7 +264,7 @@ func writeConfigDoc(dir string, doc map[string]json.RawMessage) error {
 		}
 	}
 	writeDir := filepath.Dir(writePath)
-	tmp, err := os.CreateTemp(writeDir, ".config-*.tmp")
+	tmp, err := os.CreateTemp(writeDir, ".tmp-*.json")
 	if err != nil {
 		return err
 	}

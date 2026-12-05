@@ -11,16 +11,17 @@ import (
 
 // 模块键。
 const (
-	moduleFiles    = "files"
-	moduleVF       = "vf"
-	moduleXD       = "xd"
-	moduleMirror   = "mirror"
-	modulePing     = "ping"
-	moduleDNS      = "dns"
-	moduleDownload = "download"
-	moduleSettings = "settings"
-	moduleAbout    = "about"
-	moduleQuit     = "quit"
+	moduleFiles       = "files"
+	moduleVF          = "vf"
+	moduleXD          = "xd"
+	moduleMirror      = "mirror"
+	modulePing        = "ping"
+	moduleDNS         = "dns"
+	moduleDownload    = "download"
+	moduleSettings    = "settings"
+	modulePackManager = "packmanager"
+	moduleAbout       = "about"
+	moduleQuit        = "quit"
 )
 
 // 菜单层级。
@@ -48,7 +49,7 @@ type menuEntry struct {
 // menuModel 是两级主菜单状态。
 type menuModel struct {
 	base  []menuEntry // 固定栏目（SPEC MM-01）
-	packs []menuItem  // 附加包（追加到一级末尾）
+	packs []menuEntry // 附加包独立栏目（追加到一级末尾，PK-08）
 
 	entries []menuEntry // base（去掉空栏目）+ packs
 
@@ -77,6 +78,7 @@ func newMenuModel() *menuModel {
 			{label: menuCategoryOther, items: []menuItem{
 				{label: menuDownload, module: moduleDownload},
 				{label: menuSettings, module: moduleSettings},
+				{label: menuPackManager, module: modulePackManager},
 				{label: menuAbout, module: moduleAbout},
 				{label: menuQuit, module: moduleQuit},
 			}},
@@ -95,14 +97,7 @@ func (m *menuModel) rebuild() {
 		}
 		entries = append(entries, category)
 	}
-	for i := range m.packs {
-		item := m.packs[i]
-		entries = append(entries, menuEntry{
-			label:    item.label,
-			pack:     item.pack,
-			disabled: item.disabled,
-		})
-	}
+	entries = append(entries, m.packs...)
 	m.entries = entries
 	if m.catCursor >= len(m.entries) {
 		m.catCursor = len(m.entries) - 1
@@ -123,9 +118,9 @@ func (m *menuModel) rebuild() {
 	}
 }
 
-// setPacks 更新附加包项并重建菜单。
-func (m *menuModel) setPacks(items []menuItem) {
-	m.packs = items
+// setPacks 更新附加包独立栏目并重建菜单（PK-08：每包一个一级栏目）。
+func (m *menuModel) setPacks(entries []menuEntry) {
+	m.packs = entries
 	m.rebuild()
 }
 

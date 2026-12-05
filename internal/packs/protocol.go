@@ -12,6 +12,14 @@ import (
 // opInvoke 是当前唯一支持的请求操作。
 const opInvoke = "invoke"
 
+// InvokeContext.Source 的合法取值（PK-19）。
+const (
+	// InvokeSourceMenu 表示从主菜单独立入口（extra_menu）进入。
+	InvokeSourceMenu = "menu"
+	// InvokeSourceFM 表示从文件管理器「扩展…」进入。
+	InvokeSourceFM = "fm"
+)
+
 const (
 	// maxTrailingScanBytes 限制 decodeTrailingResponse 的向前回退窗口（字节），
 	// 避免超长行上对每个 '{' 都尝试 JSON 解码导致 O(n²)。
@@ -35,6 +43,24 @@ type Request struct {
 	Argv   []string          `json:"argv"`
 	Env    map[string]string `json:"env"`
 	Cwd    string            `json:"cwd"`
+	// Context 是主包当前界面上下文（PK-19），可能整体缺席（从主菜单进入时）。
+	// 指针 + omitempty：旧主包不发该字段，旧附加包忽略该字段，schema 保持 1。
+	Context *InvokeContext `json:"context,omitempty"`
+}
+
+// InvokeContext 是主包传给附加包的界面上下文（PACKAGING 第 4 节 / PK-19）。
+//
+// 可能整体缺席（Request.Context == nil）：从主菜单进入、或旧主包调用时。
+// 附加包必须把 nil 当作「从主菜单进入、无选中文件」降级处理。
+type InvokeContext struct {
+	// Source 是调用来源："menu"（主菜单独立入口）或 "fm"（文件管理器「扩展…」）。
+	Source string `json:"source"`
+	// Dir 是文件管理器当前浏览目录的绝对路径；source=="fm" 时必有。
+	Dir string `json:"dir,omitempty"`
+	// Selected 是被选中的条目绝对路径；multi==true 时为多选集合，否则长度为 1。
+	Selected []string `json:"selected,omitempty"`
+	// Multi 表示调用时是否处于多选状态。
+	Multi bool `json:"multi,omitempty"`
 }
 
 // Response 是附加包写到 stdout 最后一行的一行 JSON（PACKAGING 第 4 节）。
@@ -46,6 +72,8 @@ type Response struct {
 }
 
 // normalized 为缺省字段补上协议默认值：schema 固定 1，op 默认 invoke。
+//
+// 新增可选字段（context）不改变 schema，保证新旧主包/附加包双向兼容。
 func (r Request) normalized() Request {
 	if r.Schema == 0 {
 		r.Schema = schemaVersion

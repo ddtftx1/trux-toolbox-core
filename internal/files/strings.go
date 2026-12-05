@@ -5,6 +5,7 @@ package files
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
@@ -98,29 +99,30 @@ const (
 
 // 按钮标签（K-FM-02, K-FD-03, K-SORT）。
 const (
-	btnOpen     = "打开"
-	btnCopy     = "复制"
-	btnCut      = "剪切"
-	btnPaste    = "粘贴"
-	btnDelete   = "删除"
-	btnNew      = "新建"
-	btnMulti    = "多选"
-	btnDetail   = "详情"
-	btnLocation = "位置"
-	btnSort     = "排序"
-	btnRename   = "重命名"
-	btnVerify   = "校验"
-	btnClose    = "关闭"
-	btnApply    = "应用"
-	btnCancel   = "取消"
-	btnFile     = "文件"
-	btnDir      = "目录"
-	btnExtract  = "解压"
-	btnEdit     = "编辑"
-	btnPreview  = "启动本地服务器"
-	btnShutDown = "关闭"
-	btnContinue = "继续"
-	btnConfirm  = "确定"
+	btnOpen      = "打开"
+	btnExtension = "扩展…"
+	btnCopy      = "复制"
+	btnCut       = "剪切"
+	btnPaste     = "粘贴"
+	btnDelete    = "删除"
+	btnNew       = "新建"
+	btnMulti     = "多选"
+	btnDetail    = "详情"
+	btnLocation  = "位置"
+	btnSort      = "排序"
+	btnRename    = "重命名"
+	btnVerify    = "校验"
+	btnClose     = "关闭"
+	btnApply     = "应用"
+	btnCancel    = "取消"
+	btnFile      = "文件"
+	btnDir       = "目录"
+	btnExtract   = "解压"
+	btnEdit      = "编辑"
+	btnPreview   = "启动本地服务器"
+	btnShutDown  = "关闭"
+	btnContinue  = "继续"
+	btnConfirm   = "确定"
 )
 
 // 排序屏文案（K-SORT, FM-10）。
@@ -190,6 +192,20 @@ const (
 	scanCountSuffix     = " 项"
 	scanBytesPrefix     = " / 累计 "
 	scanSkippedTemplate = "已跳过 %d 项（权限不足）"
+)
+
+// 扩展包入口文案（CHG-005 / FM-07 / PK-09 / K-EXT）。
+const (
+	// extensionContextFormat 是扩展包选择屏的顶栏标题模板。
+	extensionContextFormat = "扩展 %s"
+	// extensionMissingFormat 是不可用包的裸原因模板（U-04 前缀由渲染层加）。
+	extensionMissingFormat = "缺少 %s"
+	// extensionMissingUnknown 是 requires 缺失列表异常的兜底原因。
+	extensionMissingUnknown = "缺少依赖"
+	// extensionUnavailableFormat 是按 Enter 调用不可用包时的提示模板。
+	extensionUnavailableFormat = "缺少 %s，扩展包不可用"
+	// extensionUnavailableUnknown 是缺失列表异常时的兜底提示。
+	extensionUnavailableUnknown = "缺少依赖，扩展包不可用"
 )
 
 // 磁盘镜像弹窗文案（FM-04 第 6 类）。
@@ -403,6 +419,27 @@ func editorMissingHints() []ui.Hint {
 	return []ui.Hint{{Keys: "⏎/esc", Desc: "返回列表"}}
 }
 
+// extensionContextText 返回 K-EXT 扩展包选择屏的顶栏标题：扩展 <文件名>。
+func extensionContextText(name string) string {
+	return fmt.Sprintf(extensionContextFormat, name)
+}
+
+// extensionMissingReason 返回不可用扩展包的裸原因（requires 缺失）。
+func extensionMissingReason(missing []string) string {
+	if len(missing) == 0 {
+		return extensionMissingUnknown
+	}
+	return fmt.Sprintf(extensionMissingFormat, strings.Join(missing, ", "))
+}
+
+// extensionUnavailableNotice 返回调用不可用扩展包时的红字提示。
+func extensionUnavailableNotice(missing []string) string {
+	if len(missing) == 0 {
+		return extensionUnavailableUnknown
+	}
+	return fmt.Sprintf(extensionUnavailableFormat, strings.Join(missing, ", "))
+}
+
 // selectContextText 返回 FM-15 选择模式的顶栏上下文：选择文件 <路径>。
 func selectContextText(dir string) string {
 	return contextSelectPrefix + dir
@@ -436,6 +473,15 @@ func selectHints() []ui.Hint {
 		{Keys: "↑↓", Desc: "移动"},
 		{Keys: "⏎", Desc: "选择"},
 		{Keys: "esc", Desc: "取消"},
+	}
+}
+
+// extensionHints 返回扩展包选择屏底栏提示（K-EXT-01）。
+func extensionHints() []ui.Hint {
+	return []ui.Hint{
+		{Keys: "↑↓", Desc: "选择"},
+		{Keys: "⏎", Desc: "执行"},
+		{Keys: "esc", Desc: "返回"},
 	}
 }
 

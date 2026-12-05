@@ -110,11 +110,27 @@
   - 4 个颜色模式误报测试已改为「剥掉完整 SGR 后再断言/量宽」：`app.TestAboutNarrowLayoutAndScroll`、`netprobe.TestDNSViewSanitizesNetworkText`、`netprobe.TestPingViewSanitizesHostAndError`、`ui.TestButtonBarViewWidth`；强制颜色下逐个复跑均 PASS。
   - 终审结论：彩色终端（Termux 默认）与无色环境均无已知残余 UI/注入缺陷。
 
-- [ ] **剩余需用户裁决的文档冲突（按 A-13，本轮未改 docs/）**
-  1. MR-09「只换 scheme+host」与真实 Termux 镜像路径不一致（实现按实际路径处理，M3 已备注）。
+- [x] **第二轮：缺陷修复 + 需求变更（2026-12-05，外部复审后）**
+  - **BUG-010（P0）** 新建 `internal/netcert`；download / mirror.synctime / netprobe.DoH 三处 `http.Transport` 显式注入 `RootCAs`。真机验证：HTTPS Release 下载 13133 B 分 4 段 Range 完成、同步时间取到日期、DoH `example.com` NOERROR。环境事实补入 `ENV E-10`。
+  - **BUG-011（P3）** 换源自动确认框重复的「执行前会自动备份」已删。
+  - **BUG-012（P1）+ CHG-002** 文件管理器删除底部按钮栏；双击空格弹 2 列网格操作菜单（文件项 2×5 十项 / `../` 2×3 五项）；`q` 退多选；越界不绕回；窄屏单列降级。
+  - **BUG-013（P1）** 文件类型判定重做：FUSE 假 +x 不再作判据，改 ELF/shebang 内容嗅探；补全文本后缀表；新增图片/音频/视频/文档/磁盘镜像/字体六类（图标 `p/m/v/b/i/f`）。真机实测 `t.csv`→文本、`t.img`→镜像 `i`、`realbin`(ELF)→可执行 `*`、`run.sh`→文本、`pic.jpg`→图片 `p`，五个文件全部 `777` 仍判对。
+  - **BUG-014（P3）** `ViewWithPlaceholder` 改 Faint + 保留光标。
+  - **BUG-015（P3）** 不可用项改「红色 `* ` + 灰字」；`TestUnavailableMarkStyle` 有回归保护（人为去掉着色即报错）。
+  - **CHG-001/003** 主菜单两级：文件 / 网络类 / Termux 配置 / 其他；二级 `网络Ping`、`网络DNS解析` 无空格；顶栏蓝/青、底栏黄键+灰说明。
+  - **新增模块** `internal/vf`（校验文件，SHA-256）、`internal/xd`（解压缩文件）；`internal/files` 增加 FM-15 选择模式。
+  - 验证：`gofmt` 空、`go vet` 空、`go build` OK、`go test -count=1 ./...` **12 包全绿（509 个测试函数）**；真机 TUI 逐屏实测通过。
+
+- [x] **本轮顺带修正的文档漂移（2026-12-05）**
+  - `ENV E-10` 新增 TLS 根证书环境事实（CA 在 `$PREFIX/etc/tls/cert.pem`，静态二进制读不到）。
+  - `ENV E-02` 修正：`7zz` / `unrar` **已安装**（原写「未装」）。
+  - `SPEC` 新增 P-01 主包范围铁律、U-04a、FM-04a~d、FM-07/08/09/14/15、VF/XD 两章；`KEYMAP` 重写 K-FM、新增 K-VF/K-XD。
+
+- [ ] **剩余需用户裁决的文档冲突（按 A-13，本轮未改）**
+  1. MR-09「只换 scheme+host」与真实 Termux 镜像路径不一致（实现按实际路径处理，M3 已备注；2026-12-05 实测字面规则会 404）。
   2. M5 附加包「交互式直通终端 / ANSI 输出」（PACKAGING PK-12）与 PK-02「JSON over stdio，stdout 只取最后一行」的口径。
   3. PACKAGING prerm 脚本 `set -e` + `[ -L ... ] &&`（别名不存在时 prerm 返回非 0）；PACKAGING 的 CI 示例与实际 workflow（gofmt/vet/race）不一致。
-  4. KEYMAP：文件管理按钮栏新增「详情」、下载按钮栏「返回」未回填；详情页仅双击空格入口与 K-R2 冲突。
+  4. ~~KEYMAP：文件管理按钮栏新增「详情」~~ → **已解决**：按钮栏整体移除（CHG-002）。
   5. BUG-007 主菜单 EOF 口径、BUG-008 顶栏极窄屏物理冲突仍待裁决。
-  6. ENV E-02 漂移：当前设备已安装 7zz/unrar，文档仍写「未装」。
+  6. ~~ENV E-02 漂移：7zz/unrar 已安装而文档写未装~~ → **已修正**（2026-12-05）。
   7. 大小写口径：DEB-06 / PK-10 的「大小写不敏感」与 Linux 大小写敏感/文件名处理需文档明确边界。

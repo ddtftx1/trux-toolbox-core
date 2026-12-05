@@ -116,7 +116,9 @@ func TestPackDisplaySanitized(t *testing.T) {
 	m.imeHint = false
 	dir := t.TempDir()
 	// JSON 里用 \u001b 转义，扫描后 manifest.Display 会含真实 ESC。
-	writePack(t, dir, "evil", `bad\u001b[2Jname`, "bin/evil", "#!/bin/sh\nexit 0\n", nil)
+	writePackRaw(t, dir, "evil",
+		`{"schema":1,"name":"evil","display":"bad\u001b[2Jname","version":"0.1.0","entry":"bin/evil","extra_menu":true}`,
+		"bin/evil", "#!/bin/sh\nexit 0\n")
 	m.packsDir = dir
 	m.refreshPacks()
 
@@ -126,9 +128,14 @@ func TestPackDisplaySanitized(t *testing.T) {
 	if strings.Contains(m.View(), "\x1b[2J") {
 		t.Fatalf("附加包 display 的 ESC 序列未被净化")
 	}
-	for _, item := range m.menu.packs {
-		if item.pack != nil && strings.Contains(item.label, "\x1b") {
-			t.Fatalf("菜单 label 未净化: %q", item.label)
+	for _, entry := range m.menu.packs {
+		if strings.Contains(entry.label, "\x1b") {
+			t.Fatalf("菜单 label 未净化: %q", entry.label)
+		}
+		for _, item := range entry.items {
+			if strings.Contains(item.label, "\x1b") {
+				t.Fatalf("二级 label 未净化: %q", item.label)
+			}
 		}
 	}
 }
@@ -237,9 +244,10 @@ func TestMenuDisabledNarrowKeepsReasonForEnter(t *testing.T) {
 	m := newTestModel(t)
 	m.imeHint = false
 	m.width, m.height = 40, 10
-	m.menu.setPacks([]menuItem{{
+	m.menu.setPacks([]menuEntry{{
 		label:    "缺工具包",
 		disabled: packMissingPrefix + "trux-nonexistent-cmd",
+		items:    []menuItem{{label: "缺工具包"}},
 	}})
 
 	view := plain(m.View())

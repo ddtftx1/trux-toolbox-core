@@ -36,6 +36,8 @@ const (
 	actionLocation
 	// actionSort 打开排序屏。
 	actionSort
+	// actionExtension 打开扩展包选择屏（CHG-005，条件项）。
+	actionExtension
 )
 
 // actionItem 是操作菜单中的一项。
@@ -67,17 +69,20 @@ type actionGrid struct {
 const actionMenuNarrowWidth = 40
 
 // newFileActionMenu 构造文件项上的操作菜单（10 项，2 列 × 5 行）。
-func newFileActionMenu(entryName string) *actionGrid {
-	return &actionGrid{
-		title: entryName,
-		rows: [][]actionItem{
-			{{btnOpen, actionOpen}, {btnDetail, actionDetail}},
-			{{btnCopy, actionCopy}, {btnCut, actionCut}},
-			{{btnPaste, actionPaste}, {btnDelete, actionDelete}},
-			{{btnRename, actionRename}, {btnMulti, actionMulti}},
-			{{btnLocation, actionLocation}, {btnSort, actionSort}},
-		},
+//
+// showExtension 为 true 时追加第 6 行左格「扩展…」（右格留空、不可选中，PK-09）。
+func newFileActionMenu(entryName string, showExtension bool) *actionGrid {
+	rows := [][]actionItem{
+		{{btnOpen, actionOpen}, {btnDetail, actionDetail}},
+		{{btnCopy, actionCopy}, {btnCut, actionCut}},
+		{{btnPaste, actionPaste}, {btnDelete, actionDelete}},
+		{{btnRename, actionRename}, {btnMulti, actionMulti}},
+		{{btnLocation, actionLocation}, {btnSort, actionSort}},
 	}
+	if showExtension {
+		rows = append(rows, []actionItem{{btnExtension, actionExtension}})
+	}
+	return &actionGrid{title: entryName, rows: rows}
 }
 
 // newParentActionMenu 构造 ../ 上的操作菜单（5 项，2 列 × 3 行）。
@@ -194,7 +199,7 @@ func (m *Model) openActionMenu() {
 	if !ok {
 		return
 	}
-	m.menu = newFileActionMenu(ui.Sanitize(entry.Name))
+	m.menu = newFileActionMenu(ui.Sanitize(entry.Name), m.canShowExtension(entry))
 }
 
 // handleMenuKey 处理操作菜单按键：只认 ↑↓←→ Enter Esc/q（K-FM-02）。
@@ -257,6 +262,13 @@ func (m *Model) executeMenuAction(kind actionKind) tea.Cmd {
 		m.openLocation()
 	case actionSort:
 		m.openSort()
+	case actionExtension:
+		entry, ok := m.currentEntry()
+		if !ok {
+			m.setNotice(noticeSelectFirst)
+			return nil
+		}
+		return m.openExtensionsScreen(entry)
 	}
 	return nil
 }
