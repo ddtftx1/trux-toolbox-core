@@ -10,31 +10,37 @@ import (
 
 // 屏幕标题与字段标签（VF-02/VF-04）。
 const (
-	choiceTitle    = "校验文件"
-	choiceSubtitle = "选择方式"
-	choiceInput    = "输入路径…"
-	choicePicker   = "用文件管理器选择"
-	choiceCancel   = "取消"
-	inputTitle     = "输入文件路径（支持 ~ 展开）"
-	inputPathLbl   = "路径："
-	progressTitle  = "正在计算 SHA-256"
-	progressHint   = "Ctrl+C 中断"
-	resultTitle    = "校验结果"
-	fieldFile      = "文件："
-	fieldSize      = "大小："
-	fieldRead      = "已读："
-	fieldHash      = "SHA-256："
-	fieldElapsed   = "耗时："
+	choiceTitle     = "校验文件"
+	choiceSubtitle  = "选择方式"
+	choiceInput     = "输入路径…"
+	choicePicker    = "用文件管理器选择"
+	choiceCancel    = "取消"
+	inputTitle      = "输入文件路径（支持 ~ 展开）"
+	inputPathLbl    = "路径："
+	expectedTitle   = "输入期望的 SHA-256"
+	expectedLbl     = "SHA-256："
+	progressTitle   = "正在计算 SHA-256 并比对"
+	progressHint    = "Ctrl+C 中断"
+	resultTitle     = "校验结果"
+	fieldFile       = "文件："
+	fieldSize       = "大小："
+	fieldRead       = "已读："
+	fieldExpected   = "期望 SHA-256："
+	fieldActual     = "实际 SHA-256："
+	fieldElapsed    = "耗时："
+	fieldConclusion = "结论："
 )
 
 // 结果状态与按钮（VF-04/VF-05）。
 const (
+	statusMatch       = "匹配"
+	statusMismatch    = "不匹配"
 	statusInterrupted = "已中断"
 	statusFailedFmt   = "校验失败：%s"
 	dashText          = "—"
-	interruptedHash   = "—（已中断）"
+	interruptedActual = "—（已中断）"
 	btnCopyHash       = "复制哈希"
-	btnRecheck        = "再校验一次"
+	btnReinput        = "重新输入"
 	btnReturn         = "返回"
 )
 
@@ -42,18 +48,21 @@ const (
 const (
 	contextChoice   = "校验文件"
 	contextInput    = "校验文件 / 输入路径"
+	contextExpected = "校验文件 / 输入期望值"
 	contextProgress = "校验文件 / 校验中"
 	contextResult   = "校验文件 / 结果"
 	contextPicker   = "选择文件 %s"
 )
 
-// 提示文案（A-11：缺工具/失败不静默）。
+// 提示文案（A-11：缺工具/失败/非法输入不静默）。
 const (
 	noticeInputEmpty        = "请输入文件路径"
 	noticePathNotExist      = "路径不存在"
 	noticePathIsDir         = "这是目录，请选择文件"
 	noticePathUnreadableFmt = "无法访问路径：%s"
 	noticeFileUnreadableFmt = "文件不可读：%s"
+	noticeExpectedEmpty     = "请输入期望的 SHA-256"
+	noticeExpectedInvalid   = "不是有效的 SHA-256"
 	noticeCancelRequested   = "正在中断…"
 	noticeHashIncomplete    = "哈希未计算完成，无法复制"
 	noticeClipboardMissing  = "缺少 termux-clipboard-set，完整哈希已显示，可安装 termux-api"
@@ -88,6 +97,14 @@ func choiceScreenHints() []ui.Hint {
 func inputScreenHints() []ui.Hint {
 	return []ui.Hint{
 		{Keys: "⏎", Desc: "提交"},
+		{Keys: "esc", Desc: "返回"},
+	}
+}
+
+// expectedScreenHints 返回期望 SHA-256 输入屏底栏提示。
+func expectedScreenHints() []ui.Hint {
+	return []ui.Hint{
+		{Keys: "⏎", Desc: "提交并校验"},
 		{Keys: "esc", Desc: "返回"},
 	}
 }

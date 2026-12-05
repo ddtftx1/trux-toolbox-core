@@ -1,10 +1,13 @@
 // Package vf 实现「校验文件」模块（SPEC VF-01..06，docs/KEYMAP.md K-VF）。
 //
-// 状态机：选择方式屏 → 输入路径 / 文件管理器选择 → SHA-256 进度 → 结果页。
+// 状态机：选择方式屏 → 输入路径 / 文件管理器选择 → 输入期望 SHA-256 →
+// 计算进度 → 结果页（匹配/不匹配）。
+//
 // 约束：
 //   - 算法仅 SHA-256，复用 internal/files.HashFileSHA256（VF-03/VF-06）；
+//   - 选完文件后必须先输入期望 SHA-256，只有输入合法才计算并比对（用户语义修正）；
 //   - 大文件校验可 Ctrl+C 中断，中断后停留结果页并显示「已中断」（VF-05/U-05）；
-//   - 结果页哈希按终端宽度折行、不截断（VF-04）；
+//   - 期望/实际哈希按终端宽度折行、不截断（VF-04）；
 //   - 外部命令（termux-clipboard-set）一律经 LookPath 绝对路径 + ctx 超时（C-03）；
 //   - 面向用户文案集中在 strings.go（C-04）。
 package vf
@@ -18,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -29,6 +33,14 @@ import (
 // hashFile 是 SHA-256 计算入口；默认复用文件管理器实现，测试可替换（VF-06）。
 var hashFile = files.HashFileSHA256
 
+// 期望哈希输入的两类错误（文案在 strings.go）。
+var (
+	// errExpectedEmpty 表示未输入期望 SHA-256。
+	errExpectedEmpty = errors.New(noticeExpectedEmpty)
+	// errExpectedInvalid 表示期望值不是 64 位十六进制。
+	errExpectedInvalid = errors.New(noticeExpectedInvalid)
+)
+
 const (
 	// defaultWidth / defaultHeight 是尚未收到 WindowSizeMsg 时的兜底尺寸。
 	defaultWidth  = 80
@@ -37,6 +49,8 @@ const (
 	clipboardTimeout = 5 * time.Second
 	// doneDeliverTimeout 是结果消息等待界面接收的上限，避免 goroutine 泄漏。
 	doneDeliverTimeout = time.Second
+	// sha256HexLength 是 SHA-256 十六进制串长度。
+	sha256HexLength = 64
 )
 
 // Options 是校验文件模块的依赖。
@@ -59,6 +73,8 @@ const (
 	screenInput
 	// screenPicker 是文件管理器选择模式（FM-15）。
 	screenPicker
+	// screenExpected 是输入期望 SHA-256 屏（选完文件后）。
+	screenExpected
 	// screenProgress 是 SHA-256 计算进度屏（VF-05/U-05）。
 	screenProgress
 	// screenResult 是结果页（VF-04）。
@@ -82,7 +98,7 @@ const (
 // 结果页按钮下标（VF-04）。
 const (
 	resultBtnCopy = iota
-	resultBtnRecheck
+	resultBtnReinput
 	resultBtnReturn
 )
 
@@ -90,7 +106,7 @@ const (
 type resultStatus int
 
 const (
-	// resultOK 表示校验完成。
+	// resultOK 表示校验完成（是否匹配看 resultState.match）。
 	resultOK resultStatus = iota
 	// resultInterrupted 表示用户中断（VF-05）。
 	resultInterrupted
@@ -107,10 +123,12 @@ type progressState struct {
 
 // resultState 是结果页数据。
 type resultState struct {
-	hash    string
-	elapsed time.Duration
-	status  resultStatus
-	errText string
+	expected string
+	actual   string
+	match    bool
+	elapsed  time.Duration
+	status   resultStatus
+	errText  string
 }
 
 // hashProgressMsg 是 SHA-256 进度消息。
@@ -142,17 +160,20 @@ type Model struct {
 	screen screen
 
 	// choiceCursor 是选择方式屏的光标（0=输入路径，1=文件管理器，2=取消）。
-	choiceCursor int
-	input        ui.Input
-	notice       string
-	noticeError  bool
+	choiceCursor  int
+	input         ui.Input
+	expectedInput ui.Input
+	notice        string
+	noticeError   bool
 
 	// picker 是文件管理器选择模式实例；lastDir 记住上次目录。
 	picker  *files.Model
 	lastDir string
 
-	path string
-	size int64
+	// path 是已选文件；size 是它的字节数；expected 是本次校验的期望值。
+	path     string
+	size     int64
+	expected string
 
 	// 校验任务状态。
 	seq             int
@@ -171,7 +192,7 @@ func New(opts Options) *Model {
 		width:   defaultWidth,
 		height:  defaultHeight,
 		screen:  screenChoice,
-		buttons: ui.NewButtonBar(btnCopyHash, btnRecheck, btnReturn),
+		buttons: ui.NewButtonBar(btnCopyHash, btnReinput, btnReturn),
 	}
 }
 
@@ -232,6 +253,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return nil
 	case screenInput:
 		return m.handleInputKey(msg)
+	case screenExpected:
+		return m.handleExpectedKey(msg)
 	case screenResult:
 		return m.handleResultKey(msg)
 	default:
@@ -269,8 +292,7 @@ func (m *Model) handleChoiceKey(msg tea.KeyMsg) tea.Cmd {
 
 // handleInputKey 处理路径输入：Enter 提交，Esc 回方式屏（K-VF-02）。
 func (m *Model) handleInputKey(msg tea.KeyMsg) tea.Cmd {
-	m.notice = ""
-	m.noticeError = false
+	m.clearNotice()
 	action := m.input.Update(sanitizeInputKey(msg))
 	switch action {
 	case ui.InputCanceled:
@@ -283,7 +305,7 @@ func (m *Model) handleInputKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-// submitPath 校验手打路径并开始计算；非法路径红字提示且不跳转（VF-02）。
+// submitPath 校验手打路径；合法则进入期望 SHA-256 输入屏（VF-02）。
 func (m *Model) submitPath(value string) tea.Cmd {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -310,14 +332,77 @@ func (m *Model) submitPath(value string) tea.Cmd {
 		return nil
 	}
 	_ = file.Close()
-	return m.beginCheck(path)
+	return m.chooseFile(path)
 }
 
-// handlePickerSelected 记录选中文件并开始校验（K-VF-03）。
+// handlePickerSelected 记录选择模式选中的文件，进入期望 SHA-256 输入屏（K-VF-03）。
 func (m *Model) handlePickerSelected(msg files.SelectedMsg) tea.Cmd {
 	m.picker = nil
 	m.lastDir = filepath.Dir(msg.Path)
-	return m.beginCheck(msg.Path)
+	return m.chooseFile(msg.Path)
+}
+
+// chooseFile 记录已选文件并进入期望 SHA-256 输入屏。
+func (m *Model) chooseFile(path string) tea.Cmd {
+	m.path = path
+	m.size = 0
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		m.size = info.Size()
+	}
+	m.expected = ""
+	m.expectedInput = ui.NewInput()
+	m.screen = screenExpected
+	m.clearNotice()
+	return nil
+}
+
+// handleExpectedKey 处理期望 SHA-256 输入：Enter 提交，Esc 回方式屏。
+func (m *Model) handleExpectedKey(msg tea.KeyMsg) tea.Cmd {
+	m.clearNotice()
+	action := m.expectedInput.Update(sanitizeInputKey(msg))
+	switch action {
+	case ui.InputCanceled:
+		m.screen = screenChoice
+		m.clearNotice()
+		return nil
+	case ui.InputSubmitted:
+		return m.submitExpected()
+	}
+	return nil
+}
+
+// submitExpected 校验期望 SHA-256；合法才进入计算（长度/字符/空值均红字提示）。
+func (m *Model) submitExpected() tea.Cmd {
+	expected, err := normalizeExpectedSHA256(m.expectedInput.Value())
+	if err != nil {
+		m.setNotice(err.Error(), true)
+		return nil
+	}
+	return m.beginCheck(m.path, expected)
+}
+
+// normalizeExpectedSHA256 去掉所有空白（含粘贴带入的空格/换行/制表符）后校验
+// 64 位十六进制；大小写均可，比对时大小写不敏感。
+func normalizeExpectedSHA256(value string) (string, error) {
+	var builder strings.Builder
+	builder.Grow(len(value))
+	for _, r := range value {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		builder.WriteRune(r)
+	}
+	cleaned := builder.String()
+	if cleaned == "" {
+		return "", errExpectedEmpty
+	}
+	if len(cleaned) != sha256HexLength {
+		return "", errExpectedInvalid
+	}
+	if err := files.ValidateSHA256Input(cleaned); err != nil {
+		return "", errExpectedInvalid
+	}
+	return cleaned, nil
 }
 
 // handleResultKey 处理结果页：←→/↑↓ 切按钮，Enter 执行，Esc 回方式屏（K-VF-04）。
@@ -341,8 +426,13 @@ func (m *Model) triggerResultButton() tea.Cmd {
 	switch m.buttons.Cursor() {
 	case resultBtnCopy:
 		return m.copyHash()
-	case resultBtnRecheck:
-		return m.beginCheck(m.path)
+	case resultBtnReinput:
+		// 重新输入：文件不变，回到期望 SHA-256 输入屏并回填上次输入便于修改。
+		m.expectedInput = ui.NewInput()
+		m.expectedInput.SetValue(m.result.expected)
+		m.screen = screenExpected
+		m.clearNotice()
+		return nil
 	default:
 		m.screen = screenChoice
 		m.clearNotice()
@@ -350,24 +440,21 @@ func (m *Model) triggerResultButton() tea.Cmd {
 	}
 }
 
-// beginCheck 启动一次 SHA-256 校验。
-func (m *Model) beginCheck(path string) tea.Cmd {
+// beginCheck 用给定期望值启动一次 SHA-256 计算与比对。
+func (m *Model) beginCheck(path, expected string) tea.Cmd {
 	if path == "" {
 		m.setNotice(noticeInputEmpty, true)
 		return nil
 	}
 	m.path = path
-	m.size = 0
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		m.size = info.Size()
-	}
+	m.expected = expected
 	m.seq++
 	seq := m.seq
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelHash = cancel
 	m.cancelRequested = false
 	m.progress = progressState{}
-	m.result = resultState{}
+	m.result = resultState{expected: expected}
 	m.clearNotice()
 	m.screen = screenProgress
 	ch := make(chan tea.Msg, 16)
@@ -410,7 +497,8 @@ func (m *Model) handleHashProgress(msg hashProgressMsg) tea.Cmd {
 	return waitHashMsg(m.hashCh)
 }
 
-// handleHashDone 结束校验并停留结果页（VF-04/VF-05）。
+// handleHashDone 结束校验并停留结果页（VF-04/VF-05）：
+// 完成时用 files.SHA256Matches 做大小写不敏感比对，得出「匹配/不匹配」。
 func (m *Model) handleHashDone(msg hashDoneMsg) tea.Cmd {
 	if msg.seq != m.seq {
 		return nil
@@ -423,11 +511,22 @@ func (m *Model) handleHashDone(msg hashDoneMsg) tea.Cmd {
 	m.progress.elapsed = msg.elapsed
 	switch {
 	case msg.err != nil && errors.Is(msg.err, context.Canceled):
-		m.result = resultState{status: resultInterrupted, elapsed: msg.elapsed}
+		m.result = resultState{expected: m.expected, status: resultInterrupted, elapsed: msg.elapsed}
 	case msg.err != nil:
-		m.result = resultState{status: resultFailed, elapsed: msg.elapsed, errText: msg.err.Error()}
+		m.result = resultState{
+			expected: m.expected,
+			status:   resultFailed,
+			errText:  msg.err.Error(),
+			elapsed:  msg.elapsed,
+		}
 	default:
-		m.result = resultState{status: resultOK, hash: msg.hash, elapsed: msg.elapsed}
+		m.result = resultState{
+			expected: m.expected,
+			actual:   msg.hash,
+			match:    files.SHA256Matches(m.expected, msg.hash),
+			status:   resultOK,
+			elapsed:  msg.elapsed,
+		}
 	}
 	m.buttons.SetCursor(0)
 	m.clearNotice()
@@ -435,9 +534,9 @@ func (m *Model) handleHashDone(msg hashDoneMsg) tea.Cmd {
 	return nil
 }
 
-// copyHash 把结果哈希写入剪贴板；命令缺失时降级为屏幕显示 + 安装提示（VF-04/A-11）。
+// copyHash 把实际哈希写入剪贴板；命令缺失时降级为屏幕显示 + 安装提示（VF-04/A-11）。
 func (m *Model) copyHash() tea.Cmd {
-	if m.result.status != resultOK || m.result.hash == "" {
+	if m.result.status != resultOK || m.result.actual == "" {
 		m.setNotice(noticeHashIncomplete, true)
 		return nil
 	}
@@ -450,7 +549,7 @@ func (m *Model) copyHash() tea.Cmd {
 		m.setNotice(noticeClipboardMissing, true)
 		return nil
 	}
-	hash := m.result.hash
+	hash := m.result.actual
 	ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
 	command := exec.CommandContext(ctx, binary, hash)
 	return func() tea.Msg {
@@ -510,7 +609,7 @@ func deliverHashMsg(ch chan<- tea.Msg, msg tea.Msg) {
 	}
 }
 
-// sanitizeInputKey 去掉粘贴内容里的换行，避免单行路径输入被污染（K-VF-02）。
+// sanitizeInputKey 去掉粘贴内容里的换行，避免单行输入被污染（K-VF-02）。
 func sanitizeInputKey(msg tea.KeyMsg) tea.KeyMsg {
 	if !msg.Paste {
 		return msg
@@ -573,6 +672,8 @@ func (m *Model) Context() string {
 	switch m.screen {
 	case screenInput:
 		return contextInput
+	case screenExpected:
+		return contextExpected
 	case screenProgress:
 		return contextProgress
 	case screenResult:
@@ -590,6 +691,8 @@ func (m *Model) Hints() []ui.Hint {
 	switch m.screen {
 	case screenInput:
 		return inputScreenHints()
+	case screenExpected:
+		return expectedScreenHints()
 	case screenProgress:
 		return progressScreenHints()
 	case screenResult:

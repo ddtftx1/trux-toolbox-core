@@ -12,8 +12,9 @@ import (
 
 // 样式只使用 ANSI 256 色（SPEC U-09）。
 var (
-	styleError = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
-	styleFaint = lipgloss.NewStyle().Faint(true)
+	styleSuccess = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	styleError   = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
+	styleFaint   = lipgloss.NewStyle().Faint(true)
 )
 
 // View 渲染当前屏幕，保证恰好 height 行、每行不超过 width 列（U-03）。
@@ -33,6 +34,8 @@ func (m *Model) View() string {
 	switch m.screen {
 	case screenInput:
 		lines = m.renderInput(width)
+	case screenExpected:
+		lines = m.renderExpected(width)
 	case screenProgress:
 		lines = m.renderProgress(width)
 	case screenResult:
@@ -107,10 +110,21 @@ func (m *Model) renderInput(width int) []string {
 	return lines
 }
 
+// renderExpected 渲染期望 SHA-256 输入屏（选完文件后）。
+func (m *Model) renderExpected(width int) []string {
+	lines := []string{ui.TruncateEllipsis(expectedTitle, width), ""}
+	lines = append(lines, wrapField(fieldFile, m.path, width)...)
+	lines = append(lines, wrapField(fieldSize, files.FormatSize(m.size), width)...)
+	lines = append(lines, "", ui.InputLine(expectedLbl, m.expectedInput, width))
+	lines = append(lines, m.noticeLines(width)...)
+	return lines
+}
+
 // renderProgress 渲染 SHA-256 计算进度屏（VF-05/U-05）。
 func (m *Model) renderProgress(width int) []string {
 	lines := []string{ui.TruncateEllipsis(progressTitle, width), ""}
 	lines = append(lines, wrapField(fieldFile, m.path, width)...)
+	lines = append(lines, wrapField(fieldExpected, m.expected, width)...)
 	readText := files.FormatSize(m.progress.read) + " / " + files.FormatSize(m.progress.total)
 	lines = append(lines, wrapField(fieldRead, readText, width)...)
 	lines = append(lines, ui.RenderProgress(progressRatio(m.progress.read, m.progress.total), "", width))
@@ -125,31 +139,55 @@ func (m *Model) renderResult(width int) []string {
 	lines := []string{ui.TruncateEllipsis(resultTitle, width), ""}
 	lines = append(lines, wrapField(fieldFile, m.path, width)...)
 	lines = append(lines, wrapField(fieldSize, files.FormatSize(m.size), width)...)
+	expected := m.result.expected
+	if expected == "" {
+		expected = dashText
+	}
+	lines = append(lines, wrapField(fieldExpected, expected, width)...)
 
-	hashText := dashText
+	actual := dashText
 	switch m.result.status {
 	case resultOK:
-		hashText = m.result.hash
+		actual = m.result.actual
 	case resultInterrupted:
-		hashText = interruptedHash
+		actual = interruptedActual
 	}
-	lines = append(lines, wrapField(fieldHash, hashText, width)...)
+	if actual == "" {
+		actual = dashText
+	}
+	lines = append(lines, wrapField(fieldActual, actual, width)...)
 	lines = append(lines, wrapField(fieldElapsed, formatElapsed(m.result.elapsed), width)...)
-
-	switch m.result.status {
-	case resultInterrupted:
-		lines = append(lines, "", styleFaint.Render(ui.TruncateEllipsis(statusInterrupted, width)))
-	case resultFailed:
-		lines = append(lines, "", styleError.Render(ui.TruncateEllipsis(statusFailedText(m.result.errText), width)))
-	}
+	lines = append(lines, "", m.conclusionLine(width))
 	lines = append(lines, m.noticeLines(width)...)
 	lines = append(lines, "", m.buttons.View(width, true))
 	return lines
 }
 
+// conclusionLine 渲染「结论」行：匹配绿色、不匹配红字、中断灰显、失败红字。
+func (m *Model) conclusionLine(width int) string {
+	text := fieldConclusion + dashText
+	style := styleFaint
+	switch m.result.status {
+	case resultOK:
+		if m.result.match {
+			text = fieldConclusion + statusMatch
+			style = styleSuccess
+		} else {
+			text = fieldConclusion + statusMismatch
+			style = styleError
+		}
+	case resultInterrupted:
+		text = fieldConclusion + statusInterrupted
+	case resultFailed:
+		text = fieldConclusion + statusFailedText(m.result.errText)
+		style = styleError
+	}
+	return style.Render(ui.TruncateEllipsis(text, width))
+}
+
 // wrapField 渲染「标签 + 值」；值按剩余宽度折行，后续行按标签宽度缩进。
 //
-// SHA-256 的 64 字符必须完整显示、不得截断（VF-04），因此这里用 ui.Wrap 折行。
+// 64 字符哈希必须完整显示、不得截断（VF-04），因此这里用 ui.Wrap 折行。
 func wrapField(label, value string, width int) []string {
 	labelWidth := ui.Width(label)
 	avail := width - labelWidth
