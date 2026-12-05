@@ -12,6 +12,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
@@ -148,10 +149,17 @@ func runStreaming(ctx context.Context, bin string, args []string, out io.Writer)
 	reader, writer := io.Pipe()
 	cmd.Stdout = writer
 	cmd.Stderr = writer
-	if err := cmd.Start(); err != nil {
+	startErr := cmd.Start()
+	// Linux/Android 上脚本刚写完就被执行时可能短暂返回 ETXTBSY；
+	// pkg 是普通可执行文件，不会出现该错误，这里只做短重试兜底。
+	for attempt := 0; attempt < 3 && errors.Is(startErr, syscall.ETXTBSY); attempt++ {
+		time.Sleep(20 * time.Millisecond)
+		startErr = cmd.Start()
+	}
+	if startErr != nil {
 		_ = writer.Close()
 		_ = reader.Close()
-		return fmt.Errorf(installStartFailedFormat, err)
+		return fmt.Errorf(installStartFailedFormat, startErr)
 	}
 
 	copyErr := make(chan error, 1)
