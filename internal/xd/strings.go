@@ -33,9 +33,16 @@ const (
 	errPathNotFile     = "该路径不是文件"
 	errPathStat        = "无法读取路径信息"
 
-	// 非归档提示（SPEC XD-03）。
+	// 非归档提示（SPEC XD-03，非扩展包格式）。
 	unsupportedTitle = "无法解压"
 	unsupportedText  = "该文件不是主包支持的压缩格式（.7z/.zip/.rar/.tar.gz）"
+
+	// 扩展归档提示（SPEC AR-09）：主包不管，引导用户去附加包管理。
+	extendedTitle     = "需要文件扩展附加包"
+	extendedText      = "该格式需要「文件扩展」附加包"
+	extendedSuffixFmt = "检测到扩展名: %s"
+	btnOpenPackMgr    = "去附加包管理"
+	btnChangeFile     = "换文件"
 
 	// 通用按钮。
 	btnReselect = "重新选择"
@@ -95,26 +102,22 @@ const (
 	errSourceSymlink     = "不支持符号链接作为压缩源"
 	errSourceNotFile     = "源路径既不是文件也不是目录"
 
+	// 压缩格式屏（XC-02）：主包压缩仅 zip / 7z / tar.gz；rar 只能解压，不列入。
 	compressFormatTitle = "选择压缩格式"
 	formatZipLabel      = "zip"
 	format7zLabel       = "7z"
 	formatTarGzLabel    = "tar.gz"
-	formatRarLabel      = "rar"
 	formatZipExt        = ".zip"
 	format7zExt         = ".7z"
 	formatTarGzExt      = ".tar.gz"
-	formatRarExt        = ".rar"
-	// tool7zName / toolTarName / toolRarName 是外部工具名（与 internal/archive 一致）。
+	// 外部工具名（与 internal/archive 一致）。
 	tool7zName  = "7zz"
 	toolTarName = "tar"
-	toolRarName = "rar"
 	pkg7zName   = "7zip"
 	pkgTarName  = "tar"
-	pkgRarName  = "rar"
-	// rarCreateHint 说明 unRAR 授权限制：只能解压，不能创建 rar。
-	rarCreateHint      = "unrar 只能解压，创建 rar 需要 rar 命令"
-	formatMissingFmt   = "  缺少 %s"
-	formatRarNote      = "（unrar 只能解压）"
+	// formatMissingFmt 是不可用格式项的后缀（AR-05：按 Enter 代装）。
+	formatMissingFmt = "  缺少 %s，按 Enter 安装"
+	// compressMissingFmt 是扩展名冲突且工具不可用时的提示。
 	compressMissingFmt = "缺少 %s，请执行 pkg install %s"
 
 	compressOutputTitle = "选择输出文件"
@@ -138,18 +141,30 @@ const (
 	unitMB                    = "MB"
 	unitGB                    = "GB"
 	unitFormat                = "%.1f %s"
+
+	// AR-05 代装流程（压缩格式屏 Enter 灰项 → 确认 → pkgmgr.Install）。
+	installConfirmTitle   = "确认安装"
+	installConfirmFmt     = "将执行 %s，继续？"
+	installRunningTitle   = "正在安装"
+	installCommandFmt     = "命令: %s"
+	installOutputLabel    = "安装输出："
+	installCommandLabel   = "完整命令: %s"
+	installSuccessFmt     = "已安装 %s，可继续压缩"
+	installInterrupted    = "已取消安装"
+	errInstallUnknownTool = "缺少 %s，但无法确定要安装的包"
 )
 
 const (
-	errOutputEmpty        = "输出路径不能为空"
-	errOutputIsDir        = "输出路径是目录，请输入带文件名的完整路径"
-	errOutputExtUnknown   = "输出文件扩展名必须是 .zip/.7z/.tar.gz/.rar 之一"
-	compressByExtFormat   = "按扩展名压缩为 %s"
-	errOutputIsSource     = "输出路径不能与压缩源相同"
-	errOutputInsideSource = "输出路径不能位于要压缩的目录内部"
-	errParentNotExist     = "输出目录不存在"
-	errParentNotDir       = "输出路径的父级不是目录"
-	errParentNotWritable  = "输出目录不可写"
+	errOutputEmpty          = "输出路径不能为空"
+	errOutputIsDir          = "输出路径是目录，请输入带文件名的完整路径"
+	errOutputExtUnknown     = "输出文件扩展名必须是 .zip/.7z/.tar.gz 之一"
+	errOutputRarUnsupported = "rar 只能解压，不能压缩；请选择 .zip/.7z/.tar.gz 输出"
+	compressByExtFormat     = "按扩展名压缩为 %s"
+	errOutputIsSource       = "输出路径不能与压缩源相同"
+	errOutputInsideSource   = "输出路径不能位于要压缩的目录内部"
+	errParentNotExist       = "输出目录不存在"
+	errParentNotDir         = "输出路径的父级不是目录"
+	errParentNotWritable    = "输出目录不可写"
 )
 
 // 底栏提示（K-VF / K-XD）。
@@ -176,6 +191,7 @@ const (
 	descMerge     = "合并"
 	descCompress  = "压缩屏"
 	descOverwrite = "覆盖"
+	descInstall   = "安装"
 )
 
 // toolMissingText 生成缺工具提示（AR-05 语义：缺什么、装什么）。
@@ -183,13 +199,9 @@ func toolMissingText(tool, pkg string) string {
 	return fmt.Sprintf(toolMissingFmt, tool, pkg)
 }
 
-// compressUnavailableText 生成压缩格式不可用时的完整提示（含 rar 授权限制说明）。
-func compressUnavailableText(tool, pkg string, rar bool) string {
-	text := fmt.Sprintf(compressMissingFmt, tool, pkg)
-	if rar {
-		text += "；" + rarCreateHint
-	}
-	return text
+// compressUnavailableText 生成「输出扩展名对应的格式工具不可用」提示。
+func compressUnavailableText(tool, pkg string) string {
+	return fmt.Sprintf(compressMissingFmt, tool, pkg)
 }
 
 // failText 是缺工具错误文案（archive.ErrToolMissing.Error 已含 Detail）。

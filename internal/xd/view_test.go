@@ -140,7 +140,7 @@ func screenStates(t *testing.T) map[string]*Model {
 	formatModel.opts.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	formatModel.compressSource = "/tmp/src"
 	formatModel.enterCompressFormat()
-	formatModel.compressNotice = compressUnavailableText(toolTarName, pkgTarName, false)
+	formatModel.compressNotice = compressUnavailableText(toolTarName, pkgTarName)
 	states["compress-format"] = formatModel
 
 	compressOutput := newTestModel(t, 40, 12)
@@ -151,6 +151,24 @@ func screenStates(t *testing.T) map[string]*Model {
 	compressOutput.compressOutput.SetValue("/tmp/一个很长的输出名称-ffffffffffffffff")
 	compressOutput.compressOutputErr = errOutputExtUnknown
 	states["compress-output"] = compressOutput
+
+	confirmInstall := newTestModel(t, 40, 12)
+	confirmInstall.screen = screenConfirmInstall
+	confirmInstall.installCommand = "pkg install -y 7zip"
+	states["confirm-install"] = confirmInstall
+
+	installing := newTestModel(t, 40, 12)
+	installing.screen = screenInstalling
+	installing.installCommand = "pkg install -y 7zip"
+	installing.installOutput = []string{"正在读取软件包列表...", "安装输出\x1b[2J注入", strings.Repeat("x", 90)}
+	states["installing"] = installing
+
+	extended := newTestModel(t, 40, 12)
+	extended.screen = screenExtendedFormat
+	extended.archivePath = "/tmp/demo.tar.zst"
+	extended.extendedSuffix = ".tar.zst"
+	extended.extendedFocus = 1
+	states["extended-format"] = extended
 
 	overwrite := newTestModel(t, 40, 12)
 	overwrite.screen = screenConfirmOverwrite
@@ -183,7 +201,7 @@ func screenStates(t *testing.T) map[string]*Model {
 	compressError.result = resultState{
 		status:  resultError,
 		target:  "/tmp/out.zip",
-		errText: toolMissingText(toolRarName, pkgRarName) + "；" + rarCreateHint,
+		errText: toolMissingText(tool7zName, pkg7zName) + "；安装失败示例",
 	}
 	states["compress-error"] = compressError
 

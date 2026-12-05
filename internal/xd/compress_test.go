@@ -16,6 +16,7 @@ import (
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/archive"
 	"github.com/ddtftx1/trux-toolbox-core/internal/files"
+	"github.com/ddtftx1/trux-toolbox-core/internal/pkgmgr"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
 
@@ -155,8 +156,8 @@ func TestCompressSourcePicker(t *testing.T) {
 	}
 }
 
-// TestCompressFormatAvailability 验证格式可用性：zip 恒可用，其余按 LookPath 标记，
-// 不可用项 Enter 只提示不执行（rar 带 unrar 只能解压说明）。
+// TestCompressFormatAvailability 验证格式可用性：zip 恒可用；AR-05 要求缺工具
+// 时可在格式屏按 Enter 代装，因此不再按旧 XC-02 跳过格式屏、也不再跳过灰项。
 func TestCompressFormatAvailability(t *testing.T) {
 	dir := t.TempDir()
 	filePath := filepath.Join(dir, "a.txt")
@@ -164,19 +165,37 @@ func TestCompressFormatAvailability(t *testing.T) {
 		t.Fatalf("写测试文件失败: %v", err)
 	}
 
-	// 所有外部工具缺失：只剩 zip，按 XC-02 跳过格式屏直接进输出屏。
+	// 所有外部工具缺失：仍显示格式屏（作为 AR-05 代装入口）。
 	m := newTestModel(t, 40, 16)
 	m.opts.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	m.opts.PkgOptions = pkgmgr.Options{LookPath: func(string) (string, error) { return "", os.ErrNotExist }}
 	m = enterCompressSource(t, m)
 	m = submitCompressSourcePath(t, m, filePath)
-	if m.screen != screenCompressOutput {
-		t.Fatalf("只剩 zip 时应直接进入输出屏，实际 screen = %v", m.screen)
+	if m.screen != screenCompressFormat {
+		t.Fatalf("外部工具全缺时也应显示格式屏（AR-05 代装入口），实际 screen = %v", m.screen)
 	}
-	if !strings.HasSuffix(m.compressOutput.Value(), formatZipExt) {
-		t.Fatalf("只剩 zip 时输出默认应为 .zip，实际 %q", m.compressOutput.Value())
+	view := m.View()
+	for _, want := range []string{formatZipLabel, tool7zName, toolTarName, "按 Enter 安装"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("格式屏缺少 %q：\n%s", want, view)
+		}
+	}
+	// 光标允许停在灰项（AR-05 覆盖 K-XC-01 的「跳过」）。
+	m.compressFormatIdx = 0
+	m, _ = update(t, m, keyDown())
+	if m.compressFormatIdx != 1 {
+		t.Fatalf("↓ 应停在灰项 7z（下标 1），实际 %d", m.compressFormatIdx)
+	}
+	// pkg 缺失时 Enter 灰项只提示「非 Termux」，不进入确认屏。
+	next, _ := update(t, m, keyEnter())
+	if next.screen != screenCompressFormat {
+		t.Fatalf("pkg 缺失时应停留格式屏，实际 screen=%v", next.screen)
+	}
+	if !strings.Contains(next.compressNotice, pkgmgr.ErrPkgUnavailable.Error()) {
+		t.Fatalf("pkg 缺失提示 = %q，应包含 %q", next.compressNotice, pkgmgr.ErrPkgUnavailable.Error())
 	}
 
-	// 仅 tar 可用：显示格式屏，7z/rar 灰显且光标跳过不可用项。
+	// 仅 tar 可用：7z 灰显，Enter 进入安装确认；n 取消不执行。
 	partial := newTestModel(t, 40, 16)
 	partial.opts.LookPath = func(name string) (string, error) {
 		if name == toolTarName {
@@ -184,48 +203,27 @@ func TestCompressFormatAvailability(t *testing.T) {
 		}
 		return "", os.ErrNotExist
 	}
+	partial.opts.PkgOptions = pkgmgr.Options{LookPath: func(string) (string, error) { return "/usr/bin/pkg", nil }}
 	partial = enterCompressSource(t, partial)
 	partial = submitCompressSourcePath(t, partial, filePath)
 	if partial.screen != screenCompressFormat {
 		t.Fatalf("有 tar 可用时应显示格式屏，实际 screen = %v", partial.screen)
 	}
-	view := partial.View()
-	for _, want := range []string{formatZipLabel, tool7zName, toolTarName, toolRarName, "缺少"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("格式屏缺少 %q：\n%s", want, view)
-		}
+	partialView := partial.View()
+	if !strings.Contains(partialView, tool7zName) || !strings.Contains(partialView, "按 Enter 安装") {
+		t.Fatalf("7z 不可用时格式屏应提示代装：\n%s", partialView)
 	}
-	// 光标跳过不可用的 7z：zip(0) 下移应到 tar(2)。
-	partial.compressFormatIdx = 0
-	partial, _ = update(t, partial, keyDown())
-	if partial.compressFormats[partial.compressFormatIdx].format != archive.TarGz {
-		t.Fatalf("下移应跳过不可用 7z 到 tar，实际下标 %d", partial.compressFormatIdx)
-	}
-	// 7z 不可用：构造 Enter 场景（光标强制到 7z，仍只提示、不执行）。
 	partial.compressFormatIdx = 1
-	next, _ := update(t, partial, keyEnter())
-	if next.screen != screenCompressFormat {
-		t.Fatalf("不可用格式 Enter 后 screen = %v，期望停留格式屏", next.screen)
+	confirm, _ := update(t, partial, keyEnter())
+	if confirm.screen != screenConfirmInstall {
+		t.Fatalf("灰项 Enter 应进入安装确认屏，实际 screen=%v", confirm.screen)
 	}
-	if !strings.Contains(next.compressNotice, tool7zName) || !strings.Contains(next.compressNotice, pkg7zName) {
-		t.Fatalf("不可用提示 = %q，应包含工具与包名", next.compressNotice)
+	if !strings.Contains(confirm.View(), pkgmgr.Command(pkg7zName)) {
+		t.Fatalf("确认屏应显示完整命令：\n%s", confirm.View())
 	}
-	// rar 不可用时提示包含 unrar 只能解压说明。
-	partial.compressFormatIdx = 3
-	var rar compressFormat
-	for index := range partial.compressFormats {
-		if partial.compressFormats[index].rar {
-			rar = partial.compressFormats[index]
-			partial.compressFormatIdx = index
-			break
-		}
-	}
-	next, _ = update(t, partial, keyEnter())
-	if !strings.Contains(next.compressNotice, rarCreateHint) {
-		t.Fatalf("rar 不可用提示 = %q，应包含 %q", next.compressNotice, rarCreateHint)
-	}
-	if rar.available {
-		t.Fatalf("rar 在工具缺失时应不可用")
+	back, _ := update(t, confirm, keyRune('n'))
+	if back.screen != screenCompressFormat || back.compressNotice != "" {
+		t.Fatalf("n 取消后 screen=%v notice=%q", back.screen, back.compressNotice)
 	}
 
 	// 所有工具可用：7z 可选并进入输出屏。
@@ -246,13 +244,11 @@ func TestDefaultCompressOutput(t *testing.T) {
 		formatZipLabel:   {format: archive.Zip, label: formatZipLabel, ext: formatZipExt},
 		format7zLabel:    {format: archive.SevenZ, label: format7zLabel, ext: format7zExt},
 		formatTarGzLabel: {format: archive.TarGz, label: formatTarGzLabel, ext: formatTarGzExt},
-		formatRarLabel:   {format: archive.Rar, label: formatRarLabel, ext: formatRarExt},
 	}
 	cases := []struct{ source, label, want string }{
 		{"/tmp/dir/a.txt", formatZipLabel, "/tmp/dir/a.txt.zip"},
 		{"/tmp/dir/a.txt", format7zLabel, "/tmp/dir/a.txt.7z"},
 		{"/tmp/dir/a.txt", formatTarGzLabel, "/tmp/dir/a.txt.tar.gz"},
-		{"/tmp/dir/a.txt", formatRarLabel, "/tmp/dir/a.txt.rar"},
 		{"/tmp/dir/sub", formatZipLabel, "/tmp/dir/sub.zip"},
 		{"/tmp/dir/sub", formatTarGzLabel, "/tmp/dir/sub.tar.gz"},
 	}
@@ -270,7 +266,6 @@ func TestResolveCompressOutput(t *testing.T) {
 		{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true},
 		{format: archive.SevenZ, label: format7zLabel, ext: format7zExt, available: true},
 		{format: archive.TarGz, label: formatTarGzLabel, ext: formatTarGzExt, available: true},
-		{format: archive.Rar, label: formatRarLabel, ext: formatRarExt, available: true},
 	}
 	zipFormat := m.compressFormatFor(archive.Zip)
 	tarFormat := m.compressFormatFor(archive.TarGz)
@@ -286,6 +281,7 @@ func TestResolveCompressOutput(t *testing.T) {
 		{"/tmp/a.zip", zipFormat, "/tmp/a.zip", "", ""},
 		{"/tmp/a.7z", zipFormat, "/tmp/a.7z", sprintf(compressByExtFormat, format7zExt), ""},
 		{"/tmp/a.txt", zipFormat, "", "", errOutputExtUnknown},
+		{"/tmp/a.rar", zipFormat, "", "", errOutputRarUnsupported},
 		{"/tmp/a", tarFormat, "/tmp/a.tar.gz", "", ""},
 		{"/tmp/a.tgz", tarFormat, "/tmp/a.tgz", "", ""},
 		{"", zipFormat, "", "", errOutputEmpty},
@@ -563,10 +559,11 @@ func TestCompressResultActions(t *testing.T) {
 	}
 }
 
-// TestCompressToolMissingDetail 验证缺工具时结果页显示 ErrToolMissing 的 Detail。
+// TestCompressToolMissingDetail 验证缺工具时结果页显示 ErrToolMissing 的 Detail
+// （archive.ErrToolMissing.Error 已含工具/包名与 Detail）。
 func TestCompressToolMissingDetail(t *testing.T) {
 	stubCompress(t, func(context.Context, []string, string, archive.Options) error {
-		return archive.ErrToolMissing{Tool: toolRarName, Pkg: pkgRarName, Detail: rarCreateHint}
+		return archive.ErrToolMissing{Tool: tool7zName, Pkg: pkg7zName, Detail: "无法自动安装（测试）"}
 	})
 	dir := t.TempDir()
 	source := filepath.Join(dir, "a.txt")
@@ -576,21 +573,18 @@ func TestCompressToolMissingDetail(t *testing.T) {
 	m := newTestModel(t, 80, 24)
 	m = enterCompressSource(t, m)
 	m = submitCompressSourcePath(t, m, source)
-	// 直接选 rar 格式（第 3 项），跳过 LookPath 探测：测试注入的压缩替身会返回缺工具。
-	m.compressFormats = []compressFormat{{format: archive.Rar, label: formatRarLabel, ext: formatRarExt, tool: toolRarName, pkg: pkgRarName, rar: true, available: true}}
-	m.compressFormatIdx = 0
-	m, _ = update(t, m, keyEnter())
+	m = selectZipFormat(t, m)
 	m, cmd := update(t, m, keyEnter())
 	result := drainToResult(t, m, cmd)
 	if result.result.status != resultError {
 		t.Fatalf("缺工具结果 status = %v，期望失败", result.result.status)
 	}
-	for _, want := range []string{toolRarName, pkgRarName, rarCreateHint} {
+	for _, want := range []string{tool7zName, pkg7zName, "无法自动安装（测试）"} {
 		if !strings.Contains(result.result.errText, want) {
 			t.Fatalf("错误文案缺少 %q：%q", want, result.result.errText)
 		}
 	}
-	if !strings.Contains(result.View(), rarCreateHint) {
+	if !strings.Contains(result.View(), "无法自动安装（测试）") {
 		t.Fatalf("结果页应显示 Detail：\n%s", result.View())
 	}
 }

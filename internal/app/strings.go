@@ -96,6 +96,8 @@ const (
 	packMissingPrefix         = "缺少 "
 	packInvokeError           = "附加包执行失败"
 	noticePackRunFailedPrefix = "无法启动附加包: "
+	// noticePackManagerUnavailable 是打开附加包管理失败时的提示（AR-09）。
+	noticePackManagerUnavailable = "无法打开附加包管理"
 	// packOutputTruncated 提示输出只保留了尾部（PK-05 限长捕获）。
 	packOutputTruncated = "（附加包输出已截断，仅保留尾部）"
 	// packExtensionReturned 是文件管理器「扩展…」成功返回后的提示。

@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/xd"
 )
 
 // ansiModule 返回一条「高亮 + 外部输入」风格的模块 View，用来锁定
@@ -368,5 +369,14 @@ func TestSettingsHintsAndNoticeKind(t *testing.T) {
 	if !badNext.noticeErr || !badNext.enabled {
 		t.Fatalf("保存失败应提示错误且不改变开关: noticeErr=%v enabled=%v",
 			badNext.noticeErr, badNext.enabled)
+	}
+}
+
+// TestOpenPackManagerMsg 验证 AR-09「去附加包管理」从解压模块跳到附加包管理。
+func TestOpenPackManagerMsg(t *testing.T) {
+	m := newWithConfigDir("0.1.0", t.TempDir(), nil)
+	next, _ := update(t, m, xd.OpenPackManagerMsg{})
+	if _, ok := next.module.(*packManagerModel); !ok {
+		t.Fatalf("OpenPackManagerMsg 后 module = %T，期望 *packManagerModel", next.module)
 	}
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/packs"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/xd"
 )
 
 // modalID 标识当前弹窗；modalNone 表示没有弹窗。
@@ -135,6 +136,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case ui.OpenAboutMsg:
 		return m.openAboutFromModule()
+	case xd.OpenPackManagerMsg:
+		// AR-09：解压模块提示「该格式需要文件扩展附加包」后直接跳到附加包管理。
+		m.closeCurrentModule()
+		module, ok, warning := m.createModule(modulePackManager)
+		if !ok {
+			m.module = nil
+			m.notice = noticePackManagerUnavailable
+			return m, nil
+		}
+		if warning != "" {
+			m.notice = warning
+		}
+		return m, m.enterModule(modulePackManager, module)
 	case runPackRequest:
 		// 文件管理器已离开（极窄竞态）时忽略扩展调用，避免无来源地挂起 TUI。
 		if m.module == nil {

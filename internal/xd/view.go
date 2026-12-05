@@ -103,6 +103,20 @@ func (m *Model) Hints() []ui.Hint {
 			{Keys: hintKeysEnter, Desc: descConfirm},
 			{Keys: hintKeysEsc, Desc: descBack},
 		}
+	case screenConfirmInstall:
+		return []ui.Hint{
+			{Keys: hintKeysYes, Desc: descInstall},
+			{Keys: hintKeysNo, Desc: descCancel},
+			{Keys: hintKeysLR, Desc: descSwitch},
+		}
+	case screenInstalling:
+		return []ui.Hint{{Keys: hintKeysEsc, Desc: descInterrupt}}
+	case screenExtendedFormat:
+		return []ui.Hint{
+			{Keys: hintKeysLR, Desc: descSwitch},
+			{Keys: hintKeysEnter, Desc: descConfirm},
+			{Keys: hintKeysEsc, Desc: descBack},
+		}
 	case screenResult:
 		return resultHints(m)
 	default:
@@ -159,6 +173,12 @@ func (m *Model) renderScreen(width, height int) []string {
 		lines = m.compressOutputLines(width)
 	case screenConfirmOverwrite:
 		lines = m.overwriteLines(width)
+	case screenConfirmInstall:
+		lines = m.confirmInstallLines(width)
+	case screenInstalling:
+		lines = m.installingLines(width, height)
+	case screenExtendedFormat:
+		lines = m.extendedFormatLines(width)
 	case screenMethod:
 		lines = m.methodLines(width)
 	default:
@@ -310,9 +330,6 @@ func (m *Model) compressFormatLines(width int) []string {
 		line := marker + format.label
 		if !format.available {
 			line = marker + "* " + format.label + sprintf(formatMissingFmt, format.tool)
-			if format.rar {
-				line += formatRarNote
-			}
 		}
 		lines = append(lines, ui.TruncateEllipsis(ui.Sanitize(line), width))
 	}
@@ -344,6 +361,39 @@ func (m *Model) overwriteLines(width int) []string {
 	lines = append(lines, wrapLines(prompt, width)...)
 	lines = append(lines, "")
 	lines = append(lines, renderButtons([]string{btnOverwrite, btnCancel}, m.confirmFocus, width))
+	return lines
+}
+
+// confirmInstallLines 渲染「将执行 pkg install -y <pkg>，继续？」确认屏（AR-05）。
+func (m *Model) confirmInstallLines(width int) []string {
+	lines := []string{installConfirmTitle, ""}
+	lines = append(lines, wrapLines(sprintf(installConfirmFmt, m.installCommand), width)...)
+	lines = append(lines, "")
+	lines = append(lines, renderButtons([]string{btnContinue, btnCancel}, m.installConfirmFocus, width))
+	return lines
+}
+
+// installingLines 渲染安装执行屏：命令 + 流式输出尾部 + 中断提示。
+func (m *Model) installingLines(width, height int) []string {
+	lines := []string{installRunningTitle, sprintf(installCommandFmt, m.installCommand), ""}
+	if room := height - len(lines); room > 1 {
+		lines = append(lines, installOutputLabel)
+		for _, line := range tailStrings(m.installOutput, room-1) {
+			lines = append(lines, ui.TruncateEllipsis(ui.Sanitize(line), width))
+		}
+	}
+	return lines
+}
+
+// extendedFormatLines 渲染 AR-09 扩展归档提示屏：说明 + 三个按钮。
+func (m *Model) extendedFormatLines(width int) []string {
+	lines := []string{extendedTitle, ""}
+	lines = append(lines, wrapLines(extendedText, width)...)
+	if m.extendedSuffix != "" {
+		lines = append(lines, ui.TruncateEllipsis(sprintf(extendedSuffixFmt, m.extendedSuffix), width))
+	}
+	lines = append(lines, "")
+	lines = append(lines, renderButtons([]string{btnOpenPackMgr, btnChangeFile, btnBack}, m.extendedFocus, width))
 	return lines
 }
 

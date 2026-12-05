@@ -4,9 +4,13 @@
 //   - 解压：选择方式（输入路径 / 文件管理器选择）→ 校验归档格式 → 解压目标
 //     （默认同目录同名子目录，已存在则确认合并）→ archive.ExtractWithOptions
 //     异步执行（进度/日志/Ctrl+C/zip 超限确认/缺工具）→ 结果页。
-//   - 压缩：选择源（文件或目录）→ 选择格式（zip/7z/tar.gz/rar，按 LookPath 标记
-//     不可用）→ 输出路径（默认源名 + 扩展名，扩展名校验）→ 目标已存在则确认覆盖
-//     → archive.Compress 异步执行（进度/日志/Ctrl+C/Esc 取消）→ 结果页。
+//   - 压缩：选择源（文件或目录）→ 选择格式（zip/7z/tar.gz；rar 只能解压、
+//     不列入压缩，按 LookPath 标记不可用）→ 输出路径（默认源名 + 扩展名，
+//     扩展名校验）→ 目标已存在则确认覆盖 → archive.Compress 异步执行
+//     （进度/日志/Ctrl+C/Esc 取消）→ 结果页。
+//   - AR-05：压缩格式屏缺工具项可选中，Enter 确认后执行 pkg install -y 并
+//     流式回显；成功后刷新格式屏继续。AR-09：选中「文件扩展」附加包格式时
+//     提示去附加包管理，不探测、不代解。
 //
 // 本包只负责界面与状态机，解压/压缩引擎复用 internal/archive，文件选择复用
 // internal/files 的选择模式（FM-15）。
@@ -25,6 +29,7 @@ import (
 	"github.com/ddtftx1/trux-toolbox-core/internal/archive"
 	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
 	"github.com/ddtftx1/trux-toolbox-core/internal/files"
+	"github.com/ddtftx1/trux-toolbox-core/internal/pkgmgr"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
 
@@ -61,7 +66,6 @@ type compressFormat struct {
 	ext       string
 	tool      string
 	pkg       string
-	rar       bool
 	available bool
 }
 
@@ -99,6 +103,12 @@ const (
 	screenCompressOutput
 	// screenConfirmOverwrite 是输出文件已存在时的覆盖确认屏。
 	screenConfirmOverwrite
+	// screenConfirmInstall 是缺工具时「执行 pkg install」的确认屏（AR-05）。
+	screenConfirmInstall
+	// screenInstalling 是安装执行/流式输出屏。
+	screenInstalling
+	// screenExtendedFormat 是扩展归档格式提示屏（AR-09）。
+	screenExtendedFormat
 )
 
 // resultStatus 是结果页的语义状态。
@@ -134,6 +144,9 @@ type Options struct {
 	LookPath func(string) (string, error)
 	// PickerOptions 复用文件管理器选择模式（SPEC FM-15）。
 	PickerOptions files.Options
+	// PkgOptions 注入包管理器依赖（AR-05 代装；零值使用真实 pkg，
+	// 测试可注入 LookPath/Run 以避免真实安装）。
+	PkgOptions pkgmgr.Options
 }
 
 // Model 是解压缩文件模块状态。
@@ -175,7 +188,6 @@ type Model struct {
 	compressSource       string
 	compressFormats      []compressFormat
 	compressFormatIdx    int
-	compressOnlyZip      bool
 	compressNotice       string
 	compressOutput       ui.Input
 	compressOutputErr    string
@@ -197,6 +209,19 @@ type Model struct {
 	result      resultState
 	resultFocus int
 	resultMode  taskMode
+
+	// AR-05 代装流程。
+	installPkg          string
+	installCommand      string
+	installConfirmFocus int
+	installRunID        int
+	installCancel       context.CancelFunc
+	installEvents       chan tea.Msg
+	installOutput       []string
+
+	// AR-09 扩展归档提示。
+	extendedSuffix string
+	extendedFocus  int
 }
 
 // 编译期断言：*Model 必须满足根模型的 ui.Module 契约（C-01）。
@@ -276,6 +301,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.handleCompressDone(msg)
 		return m, nil
+	case installLogMsg:
+		if m.screen != screenInstalling || msg.runID != m.installRunID {
+			return m, nil
+		}
+		m.appendInstallLog(msg.line)
+		return m, waitEvent(m.installEvents)
+	case installDoneMsg:
+		if m.screen != screenInstalling || msg.runID != m.installRunID {
+			return m, nil
+		}
+		m.handleInstallDone(msg)
+		return m, nil
 	case tea.KeyMsg:
 		if m.screen == screenPicker && m.picker != nil {
 			updated, cmd := m.picker.Update(msg)
@@ -329,6 +366,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.handleCompressOutputKey(msg)
 	case screenConfirmOverwrite:
 		return m.handleOverwriteKey(msg)
+	case screenConfirmInstall:
+		return m.handleConfirmInstallKey(msg)
+	case screenInstalling:
+		return m.handleInstallingKey(msg)
+	case screenExtendedFormat:
+		return m.handleExtendedFormatKey(msg)
 	default:
 		return nil
 	}
@@ -424,8 +467,7 @@ func (m *Model) submitArchiveInput() tea.Cmd {
 	m.inputErr = ""
 	m.archivePath = path
 	if archive.DetectFormat(path) == archive.Unknown {
-		m.unsupportedFocus = 0
-		m.screen = screenUnsupported
+		m.enterArchiveUnknownScreen(path)
 		return nil
 	}
 	m.enterTarget(path)
@@ -455,8 +497,7 @@ func (m *Model) selectArchive(path string) tea.Cmd {
 	m.picker = nil
 	m.archivePath = path
 	if archive.DetectFormat(path) == archive.Unknown {
-		m.unsupportedFocus = 0
-		m.screen = screenUnsupported
+		m.enterArchiveUnknownScreen(path)
 		return nil
 	}
 	m.enterTarget(path)
@@ -631,6 +672,16 @@ func (m *Model) resetToMethod() {
 
 // resetToCompressSource 回到压缩源选择屏并清空压缩流程状态（「再压缩一个」）。
 func (m *Model) resetToCompressSource() {
+	if m.installCancel != nil {
+		m.installCancel()
+		m.installCancel = nil
+	}
+	m.installEvents = nil
+	m.installOutput = nil
+	m.installPkg = ""
+	m.installCommand = ""
+	m.installConfirmFocus = 0
+	m.extendedFocus = 0
 	m.screen = screenCompressSource
 	m.compressSourceCursor = 0
 	m.compressSource = ""
@@ -727,53 +778,27 @@ func (m *Model) selectCompressSource(path string) tea.Cmd {
 }
 
 // enterCompressFormat 进入格式屏并按 LookPath 探测外部工具可用性。
+//
+// AR-05 要求缺失工具时可在本屏按 Enter 安装，因此即使只剩 zip 也保留格式屏，
+// 不再按旧 XC-02 直接跳过（K-XC-01 的「跳过灰项」同样让位于 AR-05）。
 func (m *Model) enterCompressFormat() {
 	m.compressFormats = m.buildCompressFormats()
-	// XC-02：只有 zip 可用时不显示格式选择屏，直接进入输出路径。
-	m.compressOnlyZip = len(m.availableCompressFormats()) == 1 && m.compressFormats[0].format == archive.Zip
-	if m.compressOnlyZip {
-		m.compressFormatIdx = 0
-		m.enterCompressOutput()
-		return
-	}
 	if m.compressFormatIdx < 0 || m.compressFormatIdx >= len(m.compressFormats) {
 		m.compressFormatIdx = 0
-	}
-	if !m.compressFormats[m.compressFormatIdx].available {
-		m.compressFormatIdx = m.nextAvailableCompressFormat(m.compressFormatIdx, 1)
 	}
 	m.compressNotice = ""
 	m.screen = screenCompressFormat
 }
 
-// availableCompressFormats 返回当前可用的格式（保持原顺序）。
-func (m *Model) availableCompressFormats() []compressFormat {
-	result := make([]compressFormat, 0, len(m.compressFormats))
-	for _, format := range m.compressFormats {
-		if format.available {
-			result = append(result, format)
-		}
-	}
-	return result
-}
-
-// nextAvailableCompressFormat 从 start 起按 delta 方向寻找可用格式；找不到返回原下标。
-func (m *Model) nextAvailableCompressFormat(start, delta int) int {
-	for index := start + delta; index >= 0 && index < len(m.compressFormats); index += delta {
-		if m.compressFormats[index].available {
-			return index
-		}
-	}
-	return start
-}
-
-// buildCompressFormats 返回四个压缩格式；zip 恒可用，其余按 LookPath 探测工具。
+// buildCompressFormats 返回主包支持的三个压缩格式（zip / 7z / tar.gz）。
+//
+// rar 只能解压、不能压缩（AR-07 / 最新口径），因此不列入压缩格式屏；
+// zip 恒可用，其余按 LookPath 探测工具。
 func (m *Model) buildCompressFormats() []compressFormat {
 	formats := []compressFormat{
 		{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true},
 		{format: archive.SevenZ, label: format7zLabel, ext: format7zExt, tool: tool7zName, pkg: pkg7zName},
 		{format: archive.TarGz, label: formatTarGzLabel, ext: formatTarGzExt, tool: toolTarName, pkg: pkgTarName},
-		{format: archive.Rar, label: formatRarLabel, ext: formatRarExt, tool: toolRarName, pkg: pkgRarName, rar: true},
 	}
 	lookPath := m.opts.LookPath
 	if lookPath == nil {
@@ -807,14 +832,19 @@ func (m *Model) compressFormatFor(target archive.Format) compressFormat {
 	return compressFormat{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true}
 }
 
-// handleCompressFormatKey 处理格式选择：不可用项 Enter 只提示不执行。
+// handleCompressFormatKey 处理格式选择：↑↓ 可停在任意项（含灰项，AR-05），
+// 可用项 Enter 进入输出屏；不可用项 Enter 进入代装确认屏。
 func (m *Model) handleCompressFormatKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "up":
-		m.compressFormatIdx = m.nextAvailableCompressFormat(m.compressFormatIdx, -1)
+		if m.compressFormatIdx > 0 {
+			m.compressFormatIdx--
+		}
 		m.compressNotice = ""
 	case "down":
-		m.compressFormatIdx = m.nextAvailableCompressFormat(m.compressFormatIdx, 1)
+		if m.compressFormatIdx < len(m.compressFormats)-1 {
+			m.compressFormatIdx++
+		}
 		m.compressNotice = ""
 	case "enter":
 		if len(m.compressFormats) == 0 {
@@ -822,7 +852,7 @@ func (m *Model) handleCompressFormatKey(msg tea.KeyMsg) tea.Cmd {
 		}
 		selected := m.compressFormats[m.compressFormatIdx]
 		if !selected.available {
-			m.compressNotice = compressUnavailableText(selected.tool, selected.pkg, selected.rar)
+			m.promptInstall(selected)
 			return nil
 		}
 		m.compressNotice = ""
@@ -845,11 +875,7 @@ func (m *Model) enterCompressOutput() {
 // handleCompressOutputKey 处理输出路径输入：Enter 校验/提交，Esc 回格式屏。
 func (m *Model) handleCompressOutputKey(msg tea.KeyMsg) tea.Cmd {
 	if msg.String() == "esc" {
-		if m.compressOnlyZip {
-			m.screen = screenCompressSource
-		} else {
-			m.screen = screenCompressFormat
-		}
+		m.screen = screenCompressFormat
 		m.compressOutputErr = ""
 		return nil
 	}
@@ -857,11 +883,7 @@ func (m *Model) handleCompressOutputKey(msg tea.KeyMsg) tea.Cmd {
 	case ui.InputSubmitted:
 		return m.submitCompressOutput()
 	case ui.InputCanceled:
-		if m.compressOnlyZip {
-			m.screen = screenCompressSource
-		} else {
-			m.screen = screenCompressFormat
-		}
+		m.screen = screenCompressFormat
 		m.compressOutputErr = ""
 	}
 	return nil

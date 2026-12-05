@@ -163,11 +163,15 @@ func (m *Model) resolveCompressOutput(raw string, selected compressFormat) (stri
 	if actual == archive.Unknown {
 		return "", "", errOutputExtUnknown
 	}
+	// rar 只能解压、不能压缩（AR-07）：压缩输出用 .rar 扩展名直接拒绝。
+	if actual == archive.Rar {
+		return "", "", errOutputRarUnsupported
+	}
 	notice := ""
 	if actual != selected.format {
 		actualFormat := m.compressFormatFor(actual)
 		if !actualFormat.available {
-			return "", "", compressUnavailableText(actualFormat.tool, actualFormat.pkg, actualFormat.rar)
+			return "", "", compressUnavailableText(actualFormat.tool, actualFormat.pkg)
 		}
 		notice = sprintf(compressByExtFormat, actualFormat.ext)
 	}
