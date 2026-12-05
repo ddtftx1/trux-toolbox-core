@@ -157,18 +157,18 @@ func TestProbeConcurrency(t *testing.T) {
 
 func TestProbeUsesInjectedResolver(t *testing.T) {
 	t.Parallel()
-	called := false
+	var called atomic.Bool
 	resolver := &net.Resolver{
 		PreferGo: true,
 		Dial: func(context.Context, string, string) (net.Conn, error) {
-			called = true
+			called.Store(true)
 			return nil, errors.New("mock dns down")
 		},
 	}
 	if _, err := probeMirrorWithResolver(context.Background(), resolver, "example.invalid:443", 1); err == nil {
 		t.Fatal("解析失败时应返回错误")
 	}
-	if !called {
+	if !called.Load() {
 		t.Fatal("测速必须使用注入的 resolver 解析域名（C-05）")
 	}
 }
