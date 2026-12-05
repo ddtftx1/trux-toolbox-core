@@ -1,11 +1,10 @@
 // ops.go 实现文件操作原语：复制、剪切、粘贴、删除、新建、重命名。
 //
-// 所有长操作都接受 context.Context，在取消时尽快返回 context.Canceled（C-02）。
-// 复制「先测量、后复制」，可按字节百分比呈现进度；剪切优先 os.Rename，
-// 跨设备（EXDEV）时降级为复制 + 删除源。覆盖粘贴先复制到同目录临时名，
-// 提交成功后才替换旧目标；失败/取消时旧目标保持可用。剪切时若源删除失败，
-// 保留已完成的目标副本并单独报错，绝不连带删除副本。任何失败或中断只清理
-// 本次创建的临时/半成品，不删除用户原有数据。
+// M9 起所有路径读写都走 vfs.FS（OSFS/SAFFS 共用）；vfs.FS 未暴露的 OS 专有原语
+// （rename/chmod/symlink/uid）以 local* 包装实现——只用于本地路径，SAF 走能力降级。
+// 本地粘贴继续保留原子提交语义：覆盖粘贴先复制到同目录临时名，提交成功后才替换
+// 旧目标；失败/取消不会丢旧目标（跨方案粘贴没有 rename 原语，见 copyAndPlaceFS
+// 的降级说明）。
 package files
 
 import (
@@ -19,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 const (
@@ -32,8 +33,8 @@ const (
 	backupPrefix = ".trux-old-"
 )
 
-// 可替换的 os 包装：生产路径与 os 包默认实现完全一致，仅测试用于注入
-// EXDEV / 删除失败 / 竞态。测试必须串行使用（本包测试没有 t.Parallel）。
+// 可替换的本地 os 包装：生产路径与 os 包默认实现完全一致，仅测试用于注入
+// EXDEV / 删除失败 / 竞态。只用于本地 OS 路径（vfs.FS 没有 rename/chmod 原语）。
 var (
 	renamePath    = os.Rename
 	removeAllPath = os.RemoveAll
@@ -42,6 +43,9 @@ var (
 
 // errSourceRemoveFailed 表示剪切已把内容复制到目标，但删除源失败。
 var errSourceRemoveFailed = errors.New(sourceRemoveFailedMsg)
+
+// errRenameUnsupported 表示当前文件系统不支持重命名（SAF，FM-18）。
+var errRenameUnsupported = errors.New(safReasonRename)
 
 // ConflictChoice 是粘贴同名冲突的选择（FM-09）。
 type ConflictChoice int
@@ -80,82 +84,149 @@ type ConflictFunc func(name string) (choice ConflictChoice, applyAll bool, err e
 // copyProgressFunc 是复制过程中的增量进度回调。
 type copyProgressFunc func(deltaBytes, deltaItems int64, item string)
 
-// CopyPath 递归复制 src 到 dst（dst 必须不存在）。失败或中断时只清理
-// 本次创建的 dst，不触碰调用方已有的数据。
-func CopyPath(ctx context.Context, src, dst string) error {
-	return copyPathWithHook(ctx, src, dst, nil)
+// renameFS 是 vfs.FS 的可选重命名扩展（当前 vfs 接口未提供；本地路径走 os 例外）。
+type renameFS interface {
+	Rename(ctx context.Context, oldPath, newPath string) error
 }
 
-// copyPathWithHook 是 CopyPath 的内部实现，额外接受进度回调。
-func copyPathWithHook(ctx context.Context, src, dst string, hook copyProgressFunc) error {
+// renameViaFS 在同一文件系统内重命名。本地路径走 os.Rename（vfs 无此原语）；
+// 其它实现若暴露 Rename 则使用，否则返回 errRenameUnsupported（SAF 灰显重命名）。
+func renameViaFS(ctx context.Context, fsys vfs.FS, oldPath, newPath string) error {
+	if fsys == nil {
+		return errSAFUnavailable
+	}
+	if fsys.Scheme() == vfs.SchemeOS {
+		return renamePath(oldPath, newPath)
+	}
+	if renamer, ok := fsys.(renameFS); ok {
+		return renamer.Rename(ctx, oldPath, newPath)
+	}
+	return errRenameUnsupported
+}
+
+// statExistsFS 判断路径是否存在。SAF 的 Stat「找不到」不一定包装 fs.ErrNotExist，
+// 因此失败时回退到列父目录按名字判断。
+func statExistsFS(ctx context.Context, fsys vfs.FS, path string) (bool, error) {
+	if fsys == nil {
+		return false, errSAFUnavailable
+	}
+	_, statErr := fsys.Stat(ctx, path)
+	if statErr == nil {
+		return true, nil
+	}
+	if errors.Is(statErr, fs.ErrNotExist) || os.IsNotExist(statErr) {
+		return false, nil
+	}
+	parent := parentFSPath(path)
+	if parent == path {
+		return false, nil
+	}
+	entries, listErr := fsys.List(ctx, parent)
+	if listErr != nil {
+		return false, statErr
+	}
+	name := baseFSPath(path)
+	for _, entry := range entries {
+		if entry.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// cleanupPathFS 清理本次创建的半成品；本地路径复用可注入的 removeAllPath（测试用），
+// SAF 走 FS 递归删除。
+func cleanupPathFS(ctx context.Context, fsys vfs.FS, path string) {
+	if fsys == nil || path == "" {
+		return
+	}
+	if fsys.Scheme() == vfs.SchemeOS {
+		_ = removeAllPath(path)
+		return
+	}
+	_ = fsys.Remove(ctx, path, true)
+}
+
+// CopyPath 是本地 OSFS 上的递归复制（保留给既有调用方/测试）。
+func CopyPath(ctx context.Context, src, dst string) error {
+	return CopyPathFS(ctx, osFSDefault(), osFSDefault(), src, dst)
+}
+
+// CopyPathFS 递归复制 src 到 dst（dst 必须不存在）。失败或中断时只清理本次创建的
+// dst，不触碰调用方已有的数据。
+func CopyPathFS(ctx context.Context, srcFS, dstFS vfs.FS, src, dst string) error {
+	return copyPathWithHookFS(ctx, srcFS, dstFS, src, dst, nil)
+}
+
+// copyPathWithHookFS 是 CopyPathFS 的内部实现，额外接受进度回调。
+func copyPathWithHookFS(ctx context.Context, srcFS, dstFS vfs.FS, src, dst string, hook copyProgressFunc) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// 前置条件：dst 必须不存在。预先检查只为给出明确错误；真正的防覆盖
-	// 由 copyEntry 内部 O_EXCL / Mkdir / Symlink 的原子创建保证。
-	if _, err := lstatPath(dst); err == nil {
-		return errNameConflict
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if srcFS == nil || dstFS == nil {
+		return errSAFUnavailable
+	}
+	exists, err := statExistsFS(ctx, dstFS, dst)
+	if err != nil {
 		return err
 	}
-	created, err := copyEntry(ctx, src, dst, hook)
-	if err != nil {
-		// 只清理本次确实创建出来的 dst；若创建阶段就失败（已存在/无权限），
-		// created=false，绝不 RemoveAll 用户已有路径。
+	if exists {
+		return errNameConflict
+	}
+	created, copyErr := copyEntryFS(ctx, srcFS, dstFS, src, dst, hook)
+	if copyErr != nil {
 		if created {
-			_ = removeAllPath(dst)
+			cleanupPathFS(ctx, dstFS, dst)
 		}
-		return err
+		return copyErr
 	}
 	return nil
 }
 
-// copyEntry 递归复制单个条目。created 表示 dst 是否由本次调用成功创建，
-// 供调用方在失败时判断能否安全清理。
-func copyEntry(ctx context.Context, src, dst string, hook copyProgressFunc) (created bool, err error) {
+// copyEntryFS 递归复制单个条目；created 表示 dst 是否由本次调用成功创建。
+func copyEntryFS(ctx context.Context, srcFS, dstFS vfs.FS, src, dst string, hook copyProgressFunc) (created bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	info, err := os.Lstat(src)
+	info, err := srcFS.Stat(ctx, src)
 	if err != nil {
 		return false, err
 	}
 	switch {
-	case info.Mode()&os.ModeSymlink != 0:
-		target, linkErr := os.Readlink(src)
-		if linkErr != nil {
-			return false, linkErr
+	case info.Link != "":
+		// 符号链接只有本地到本地可复制；SAF 无软链概念（FM-18）。
+		if srcFS.Scheme() != vfs.SchemeOS || dstFS.Scheme() != vfs.SchemeOS {
+			return false, errUnsupported
 		}
-		if err := os.Symlink(target, dst); err != nil {
+		if err := os.Symlink(info.Link, dst); err != nil {
 			return false, err
 		}
 		reportItem(hook, src)
 		return true, nil
-	case info.IsDir():
-		// 先用最小权限创建目录，等子项复制完成后再恢复源权限；否则源目录
-		// 为 0555/0500 时会因为对属主不可写而立刻卡在第一个子项上。
-		if err := os.Mkdir(dst, 0o700); err != nil {
+	case info.Dir:
+		if err := dstFS.Mkdir(ctx, dst); err != nil {
 			return false, err
 		}
 		reportItem(hook, src)
-		entries, err := os.ReadDir(src)
-		if err != nil {
-			return true, err
+		entries, listErr := srcFS.List(ctx, src)
+		if listErr != nil {
+			return true, listErr
 		}
 		for _, entry := range entries {
-			if _, err := copyEntry(ctx, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), hook); err != nil {
+			if _, err := copyEntryFS(ctx, srcFS, dstFS,
+				joinFSPath(src, entry.Name), joinFSPath(dst, entry.Name), hook); err != nil {
 				return true, err
 			}
 		}
-		if err := os.Chmod(dst, info.Mode().Perm()); err != nil {
-			return true, err
+		// 目录权限恢复是本地专有原语（vfs.FS 不支持 chmod）。
+		if srcFS.Scheme() == vfs.SchemeOS && dstFS.Scheme() == vfs.SchemeOS {
+			_ = os.Chmod(dst, info.Mode.Perm())
 		}
 		return true, nil
-	case info.Mode().IsRegular():
-		created, err := copyFile(ctx, src, dst, info, hook)
-		if err != nil {
-			// 目标文件可能已由本次创建（部分写入后失败），交由调用方清理。
-			return created, err
+	case info.Mode.IsRegular():
+		created, copyErr := copyFileFS(ctx, srcFS, dstFS, src, dst, info.Mode, hook)
+		if copyErr != nil {
+			return created, copyErr
 		}
 		reportItem(hook, src)
 		return true, nil
@@ -165,28 +236,27 @@ func copyEntry(ctx context.Context, src, dst string, hook copyProgressFunc) (cre
 	}
 }
 
-// copyFile 复制普通文件，按块检查取消信号并上报字节进度。
-// created 表示 dst 是否由本次调用创建（失败时调用方需据此决定能否清理）。
-func copyFile(ctx context.Context, src, dst string, info os.FileInfo, hook copyProgressFunc) (bool, error) {
-	source, err := os.Open(src)
+// copyFileFS 复制普通文件，按块检查取消信号并上报字节进度。
+func copyFileFS(ctx context.Context, srcFS, dstFS vfs.FS, src, dst string, mode os.FileMode, hook copyProgressFunc) (bool, error) {
+	reader, err := srcFS.OpenRead(ctx, src)
 	if err != nil {
 		return false, err
 	}
-	defer source.Close()
-	target, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
+	defer reader.Close()
+	writer, err := dstFS.Create(ctx, dst)
 	if err != nil {
 		return false, err
 	}
 	buf := make([]byte, copyChunkSize)
 	for {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			target.Close()
+			_ = writer.Close()
 			return true, ctxErr
 		}
-		n, readErr := source.Read(buf)
+		n, readErr := reader.Read(buf)
 		if n > 0 {
-			if _, writeErr := target.Write(buf[:n]); writeErr != nil {
-				target.Close()
+			if _, writeErr := writer.Write(buf[:n]); writeErr != nil {
+				_ = writer.Close()
 				return true, writeErr
 			}
 			if hook != nil {
@@ -197,14 +267,17 @@ func copyFile(ctx context.Context, src, dst string, info os.FileInfo, hook copyP
 			break
 		}
 		if readErr != nil {
-			target.Close()
+			_ = writer.Close()
 			return true, readErr
 		}
 	}
-	if err := target.Close(); err != nil {
+	if err := writer.Close(); err != nil {
 		return true, err
 	}
-	return true, os.Chmod(dst, info.Mode().Perm())
+	if srcFS.Scheme() == vfs.SchemeOS && dstFS.Scheme() == vfs.SchemeOS {
+		_ = os.Chmod(dst, mode.Perm())
+	}
+	return true, nil
 }
 
 // reportItem 上报一个条目写入完成。
@@ -214,28 +287,27 @@ func reportItem(hook copyProgressFunc, item string) {
 	}
 }
 
-// MeasurePath 统计 path 的累计大小与条目数（用于进度总量）。
-//
-// 权限不足的条目被跳过，不返回错误（FD-02 只要求扫描跳过权限错误）。
-func MeasurePath(ctx context.Context, path string) (bytes int64, items int64, err error) {
-	return measurePathWithProgress(ctx, path, nil)
+// MeasurePathFS 统计 path 的累计大小与条目数（用于进度总量）。
+func MeasurePathFS(ctx context.Context, fsys vfs.FS, path string) (int64, int64, error) {
+	return measurePathFS(ctx, fsys, path, nil)
 }
 
-// measurePathWithProgress 与 MeasurePath 相同，但按 100ms 节流回调已统计量。
-//
-// 回调会先发一次 (0,0)，让界面立即进入「统计中」状态。
-func measurePathWithProgress(ctx context.Context, path string, report func(bytes, items int64)) (int64, int64, error) {
+// measurePathFS 统计 path 的累计大小与条目数；权限不足的条目被跳过。
+func measurePathFS(ctx context.Context, fsys vfs.FS, path string, report func(bytes, items int64)) (int64, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, 0, err
 	}
-	info, statErr := lstatPath(path)
+	if fsys == nil {
+		return 0, 0, errSAFUnavailable
+	}
+	info, statErr := fsys.Stat(ctx, path)
 	if statErr != nil {
 		return 0, 0, statErr
 	}
-	if !info.IsDir() {
+	if !info.Dir {
 		var bytes int64
-		if info.Mode().IsRegular() {
-			bytes = info.Size()
+		if info.Mode.IsRegular() && info.Size > 0 {
+			bytes = info.Size
 		}
 		if report != nil {
 			report(bytes, 1)
@@ -247,32 +319,44 @@ func measurePathWithProgress(ctx context.Context, path string, report func(bytes
 		report(0, 0)
 	}
 	last := time.Now()
-	walkErr := filepath.WalkDir(path, func(current string, entry fs.DirEntry, walkErr error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	throttle := func() {
+		if report == nil || time.Since(last) < scanReportInterval {
+			return
 		}
-		if walkErr != nil {
-			if entry != nil && entry.IsDir() {
-				return fs.SkipDir
+		last = time.Now()
+		report(bytes, items)
+	}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := fsys.List(ctx, dir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
-			return nil
-		}
-		items++
-		if !entry.IsDir() {
-			if entryInfo, infoErr := entry.Info(); infoErr == nil {
-				bytes += entryInfo.Size()
+			items++
+			if !entry.Dir && entry.Size > 0 {
+				bytes += entry.Size
 			}
-		}
-		if report != nil && time.Since(last) >= scanReportInterval {
-			last = time.Now()
-			report(bytes, items)
+			throttle()
+			if entry.Dir {
+				if walkErr := walk(joinFSPath(dir, entry.Name)); walkErr != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					continue
+				}
+			}
 		}
 		return nil
-	})
+	}
+	walkErr := walk(path)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return bytes, items, ctxErr
 	}
-	if walkErr != nil && !errors.Is(walkErr, fs.SkipDir) {
+	if walkErr != nil {
 		return bytes, items, walkErr
 	}
 	if report != nil {
@@ -288,12 +372,16 @@ type sourceSize struct {
 }
 
 // measureSources 统计全部源条目的大小与条目数，并把「统计中」进度实时上报。
-func measureSources(ctx context.Context, sources []string, report func(PasteProgress)) (int64, int64, []sourceSize, error) {
+func measureSources(ctx context.Context, sources []string, resolve func(string) (vfs.FS, error), report func(PasteProgress)) (int64, int64, []sourceSize, error) {
 	totalBytes, totalItems := int64(0), int64(0)
 	sizes := make([]sourceSize, len(sources))
 	for i, src := range sources {
 		baseBytes, baseItems := totalBytes, totalItems
-		bytes, items, err := measurePathWithProgress(ctx, src, func(scannedBytes, scannedItems int64) {
+		fsys, err := resolve(src)
+		if err != nil {
+			return 0, 0, nil, err
+		}
+		bytes, items, err := measurePathFS(ctx, fsys, src, func(scannedBytes, scannedItems int64) {
 			if report == nil {
 				return
 			}
@@ -316,22 +404,45 @@ func measureSources(ctx context.Context, sources []string, report func(PasteProg
 	return totalBytes, totalItems, sizes, nil
 }
 
-// uniqueTempName 在 dir 下生成一个不冲突的隐藏临时名。
-func uniqueTempName(dir, prefix string) (string, error) {
+// uniqueTempNameFS 在 dir 下生成一个不冲突的隐藏临时名。
+func uniqueTempNameFS(ctx context.Context, fsys vfs.FS, dir, prefix string) (string, error) {
 	for i := 0; i < renameAttemptsLimit; i++ {
-		candidate := filepath.Join(dir, prefix+itoa(i))
-		if _, err := os.Lstat(candidate); errors.Is(err, fs.ErrNotExist) {
-			return candidate, nil
-		} else if err != nil {
+		candidate := joinFSPath(dir, prefix+itoa(i))
+		exists, err := statExistsFS(ctx, fsys, candidate)
+		if err != nil {
 			return "", err
+		}
+		if !exists {
+			return candidate, nil
 		}
 	}
 	return "", errNameConflict
 }
 
-// moveToBackup 把已存在的 dst 移到同目录隐藏备份名，返回备份路径。
+// uniqueDestForSourceFS 在 destFS 上为源条目生成不冲突的新名字。
+func uniqueDestForSourceFS(ctx context.Context, destFS, srcFS vfs.FS, dir, src, base string) (string, error) {
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if info, err := srcFS.Stat(ctx, src); err == nil && info.Dir {
+		ext = ""
+		stem = base
+	}
+	for i := 1; i < renameAttemptsLimit; i++ {
+		candidate := joinFSPath(dir, stem+" ("+itoa(i)+")"+ext)
+		exists, err := statExistsFS(ctx, destFS, candidate)
+		if err != nil {
+			return "", err
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", errNameConflict
+}
+
+// moveToBackup 把已存在的 dst 移到同目录隐藏备份名，返回备份路径（本地专有）。
 func moveToBackup(dst string) (string, error) {
-	backup, err := uniqueTempName(filepath.Dir(dst), backupPrefix)
+	backup, err := uniqueTempNameFS(context.Background(), osFSDefault(), filepath.Dir(dst), backupPrefix)
 	if err != nil {
 		return "", err
 	}
@@ -341,17 +452,9 @@ func moveToBackup(dst string) (string, error) {
 	return backup, nil
 }
 
-// commitTemp 把临时副本 tmp 提交为 dst。
-//
-// existing=false 时直接 rename（同目录内是原子操作）；existing=true 时：
-//   - 普通文件之间可以直接 rename 原子替换（失败时旧文件仍在）；
-//   - 目录/类型不同则先把旧目标移到同目录备份，提交失败会恢复备份，
-//     成功后才删除备份，避免「先删旧目标、复制失败」造成数据丢失。
+// commitTemp 把临时副本 tmp 提交为 dst（本地专有：依赖 rename 原子替换）。
 func commitTemp(tmp, dst string, existing bool) error {
 	if !existing {
-		// 提交前再次确认目标仍不存在（解析冲突与提交之间可能被外部创建）。
-		// 两者之间的残留竞态无法用 rename(2) 完全消除，但这里能拦住绝大多数
-		// 情况，避免静默覆盖用户文件（FD-05）。
 		if _, err := lstatPath(dst); err == nil {
 			return errNameConflict
 		} else if !errors.Is(err, fs.ErrNotExist) {
@@ -366,13 +469,11 @@ func commitTemp(tmp, dst string, existing bool) error {
 	dstInfo, dstErr := lstatPath(dst)
 	switch {
 	case errors.Is(dstErr, fs.ErrNotExist):
-		// 解析冲突期间目标被外部删除了：等同无冲突提交。
 		return renamePath(tmp, dst)
 	case dstErr != nil:
 		return dstErr
 	}
 	if !tmpInfo.IsDir() && !dstInfo.IsDir() {
-		// 文件覆盖：rename 原子替换，失败时旧目标不受影响。
 		return renamePath(tmp, dst)
 	}
 	backup, err := moveToBackup(dst)
@@ -385,42 +486,76 @@ func commitTemp(tmp, dst string, existing bool) error {
 		}
 		return err
 	}
-	// 新目标已就位，旧目标备份清理失败只留下隐藏备份，不影响正确性。
 	_ = removeAllPath(backup)
 	return nil
 }
 
-// copyAndPlace 把 src 复制到 dst 同目录的临时名，再提交为 dst。
-// 复制/提交失败或 ctx 取消时，旧 dst 保持原样（或从备份恢复）。
-func copyAndPlace(ctx context.Context, src, dst string, existing bool, hook copyProgressFunc) error {
-	tmp, err := uniqueTempName(filepath.Dir(dst), tempCopyPrefix)
+// copyAndPlaceOS 是本地粘贴的原子提交实现（临时名 + rename）。
+func copyAndPlaceOS(ctx context.Context, src, dst string, existing bool, hook copyProgressFunc) error {
+	tmp, err := uniqueTempNameFS(ctx, osFSDefault(), filepath.Dir(dst), tempCopyPrefix)
 	if err != nil {
 		return err
 	}
-	if err := copyPathWithHook(ctx, src, tmp, hook); err != nil {
-		_ = removeAllPath(tmp)
+	if err := copyPathWithHookFS(ctx, osFSDefault(), osFSDefault(), src, tmp, hook); err != nil {
+		cleanupPathFS(ctx, osFSDefault(), tmp)
 		return err
 	}
 	if err := commitTemp(tmp, dst, existing); err != nil {
-		_ = removeAllPath(tmp)
+		cleanupPathFS(ctx, osFSDefault(), tmp)
 		return err
 	}
 	return nil
 }
 
-// Paste 把 sources 粘贴到 destDir。
+// copyAndPlaceFS 是跨方案/SAF 粘贴实现。
 //
-// cut=true 时优先 os.Rename；跨设备（EXDEV）时降级为复制 + 删除源。
-// 同名冲突由 ask 决定；ask 为 nil 时一律跳过。覆盖粘贴会先复制到临时名，
-// 旧目标仅在提交成功后消失；失败/取消不会丢旧目标。返回的错误可能是
-// context.Canceled（用户中断）、具体 I/O 错误，或 errSourceRemoveFailed
-// （已复制到目标但源删除失败，目标副本会保留）。
+// vfs.FS 没有 rename 原语：先复制到目标同目录临时名，再移除旧目标并复制为最终名。
+// 限制（M9 报告）：覆盖粘贴时若最终提交失败，旧目标已被移除，无法恢复。
+func copyAndPlaceFS(ctx context.Context, srcFS, dstFS vfs.FS, src, dst, destDir string, existing bool, hook copyProgressFunc) error {
+	tmp, err := uniqueTempNameFS(ctx, dstFS, destDir, tempCopyPrefix)
+	if err != nil {
+		return err
+	}
+	if err := copyPathWithHookFS(ctx, srcFS, dstFS, src, tmp, hook); err != nil {
+		cleanupPathFS(ctx, dstFS, tmp)
+		return err
+	}
+	if existing {
+		if err := dstFS.Remove(ctx, dst, true); err != nil {
+			cleanupPathFS(ctx, dstFS, tmp)
+			return err
+		}
+	}
+	if err := copyPathWithHookFS(ctx, dstFS, dstFS, tmp, dst, hook); err != nil {
+		cleanupPathFS(ctx, dstFS, tmp)
+		return err
+	}
+	cleanupPathFS(ctx, dstFS, tmp)
+	return nil
+}
+
+// Paste 是本地 OSFS 上的粘贴（保留给既有调用方/测试）。
 func Paste(ctx context.Context, sources []string, destDir string, cut bool, report func(PasteProgress), ask ConflictFunc) (PasteResult, error) {
+	return PasteFS(ctx, sources, destDir, osFSDefault(),
+		func(string) (vfs.FS, error) { return osFSDefault(), nil }, cut, report, ask)
+}
+
+// PasteFS 把 sources 粘贴到 destDir（destFS 为目标目录文件系统）。
+//
+// resolve 返回每个源路径所属的文件系统（跨 OS/SAF 粘贴时不同）。cut=true 时
+// 同方案本地路径优先 rename（EXDEV 降级）；SAF/跨方案走复制 + 删除源。
+func PasteFS(ctx context.Context, sources []string, destDir string, destFS vfs.FS, resolve func(string) (vfs.FS, error), cut bool, report func(PasteProgress), ask ConflictFunc) (PasteResult, error) {
 	var result PasteResult
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	totalBytes, totalItems, sizes, err := measureSources(ctx, sources, report)
+	if destFS == nil {
+		return result, errSAFUnavailable
+	}
+	if resolve == nil {
+		resolve = func(string) (vfs.FS, error) { return osFSDefault(), nil }
+	}
+	totalBytes, totalItems, sizes, err := measureSources(ctx, sources, resolve, report)
 	if err != nil {
 		return result, err
 	}
@@ -436,28 +571,28 @@ func Paste(ctx context.Context, sources []string, destDir string, cut bool, repo
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return result, ctxErr
 		}
+		srcFS, err := resolve(src)
+		if err != nil {
+			return result, err
+		}
 		// 禁止把目录粘贴到它自己的子孙目录里，否则会递归复制自身。
-		if isWithin(src, destDir) {
+		if isWithinFSPath(src, destDir) {
 			return result, errPasteIntoSelf
 		}
-		base := filepath.Base(src)
-		dst := filepath.Join(destDir, base)
-		existing := false
-		if _, statErr := os.Lstat(dst); statErr == nil {
-			existing = true
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
+		base := baseFSPath(src)
+		dst := joinFSPath(destDir, base)
+		existing, statErr := statExistsFS(ctx, destFS, dst)
+		if statErr != nil {
 			return result, statErr
 		}
-		same := existing && samePath(src, dst)
+		same := existing && sameFSPath(src, dst)
 		choice := ConflictSkip
 		if existing {
 			needRename := same && !cut
 			switch {
 			case needRename:
-				// 同一目录内复制粘贴：只能改名，否则会覆盖源本身。
 				choice = ConflictRename
 			case same:
-				// 同一目录内剪切粘贴：没有实际动作。
 				choice = ConflictSkip
 			case policy != nil:
 				choice = *policy
@@ -478,7 +613,7 @@ func Paste(ctx context.Context, sources []string, destDir string, cut bool, repo
 				continue
 			}
 			if choice == ConflictRename {
-				renamed, renameErr := uniqueDestForSource(destDir, src, base)
+				renamed, renameErr := uniqueDestForSourceFS(ctx, destFS, srcFS, destDir, src, base)
 				if renameErr != nil {
 					return result, renameErr
 				}
@@ -491,25 +626,38 @@ func Paste(ctx context.Context, sources []string, destDir string, cut bool, repo
 			progress.DoneItems += deltaItems
 			emit(item)
 		}
-		// 剪切快路径：目标不存在时优先同设备 rename。
-		if cut && !existing {
-			if renameErr := renamePath(src, dst); renameErr == nil {
+		// 剪切快路径：仅同一方案内尝试 rename（跨类型 OS↔SAF 必须复制+删除，
+		// 否则 os.Rename 会拿到 saf:/ 虚拟路径）。本地 EXDEV 由调用方降级。
+		if cut && !existing && srcFS.Scheme() == destFS.Scheme() {
+			renameErr := renameViaFS(ctx, srcFS, src, dst)
+			if renameErr == nil {
 				result.Copied++
 				progress.DoneBytes += sizes[i].bytes
 				progress.DoneItems += sizes[i].items
 				emit(src)
 				continue
-			} else if !errors.Is(renameErr, syscall.EXDEV) {
+			}
+			if !errors.Is(renameErr, syscall.EXDEV) && !errors.Is(renameErr, errRenameUnsupported) {
 				return result, renameErr
 			}
-			// EXDEV：继续走「临时名复制 + 提交」，源在复制成功后才删除。
 		}
-		if copyErr := copyAndPlace(ctx, src, dst, existing, hook); copyErr != nil {
+		bothOS := srcFS.Scheme() == vfs.SchemeOS && destFS.Scheme() == vfs.SchemeOS
+		var copyErr error
+		if bothOS {
+			copyErr = copyAndPlaceOS(ctx, src, dst, existing, hook)
+		} else {
+			copyErr = copyAndPlaceFS(ctx, srcFS, destFS, src, dst, destDir, existing, hook)
+		}
+		if copyErr != nil {
 			return result, copyErr
 		}
 		if cut {
-			if removeErr := removeAllPath(src); removeErr != nil {
-				// 目标副本已完整保留；绝不因源删除失败而删除副本。
+			if srcFS.Scheme() == vfs.SchemeOS {
+				if removeErr := removeAllPath(src); removeErr != nil {
+					result.Copied++
+					return result, fmt.Errorf("%w：%v", errSourceRemoveFailed, removeErr)
+				}
+			} else if removeErr := srcFS.Remove(ctx, src, true); removeErr != nil {
 				result.Copied++
 				return result, fmt.Errorf("%w：%v", errSourceRemoveFailed, removeErr)
 			}
@@ -517,25 +665,6 @@ func Paste(ctx context.Context, sources []string, destDir string, cut bool, repo
 		result.Copied++
 	}
 	return result, nil
-}
-
-// uniqueDestForSource 在 dir 下为源条目生成不冲突的新名字。
-//
-// 目录名不拆扩展名（如 "v1.2" 保持整体），文件把序号插在扩展名前。
-func uniqueDestForSource(dir, src, base string) (string, error) {
-	ext := filepath.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-	if info, err := os.Lstat(src); err == nil && info.IsDir() {
-		ext = ""
-		stem = base
-	}
-	for i := 1; i < renameAttemptsLimit; i++ {
-		candidate := filepath.Join(dir, stem+" ("+itoa(i)+")"+ext)
-		if _, err := os.Lstat(candidate); errors.Is(err, fs.ErrNotExist) {
-			return candidate, nil
-		}
-	}
-	return "", errNameConflict
 }
 
 // itoa 是内部使用的小整数格式化。
@@ -551,50 +680,26 @@ func itoa(value int) string {
 	return string(digits)
 }
 
-// isWithin 判断 child 是否等于 parent 或位于 parent 的子孙目录中。
-func isWithin(parent, child string) bool {
-	parentAbs, err := filepath.Abs(parent)
-	if err != nil {
-		return false
-	}
-	childAbs, err := filepath.Abs(child)
-	if err != nil {
-		return false
-	}
-	parentAbs, childAbs = filepath.Clean(parentAbs), filepath.Clean(childAbs)
-	if parentAbs == childAbs {
-		return true
-	}
-	rel, err := filepath.Rel(parentAbs, childAbs)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// samePath 判断两个路径是否指向同一个目录项（按规范化绝对路径比较）。
-func samePath(left, right string) bool {
-	leftAbs, leftErr := filepath.Abs(left)
-	rightAbs, rightErr := filepath.Abs(right)
-	if leftErr != nil || rightErr != nil {
-		return left == right
-	}
-	return filepath.Clean(leftAbs) == filepath.Clean(rightAbs)
-}
-
-// RemovePath 递归删除 path；ctx 取消时返回 context.Canceled。
+// RemovePath 是本地 OSFS 上的删除（保留给既有调用方/测试）。
 func RemovePath(ctx context.Context, path string) error {
-	return RemovePathWithProgress(ctx, path, nil)
+	return RemovePathFS(ctx, osFSDefault(), path, nil)
 }
 
-// RemovePathWithProgress 与 RemovePath 相同，但按 100ms 节流回调已删除条目数。
-// 计数口径与 CountEntries 一致：目录目标不计目录自身，只计其下条目；
-// 文件/符号链接目标计 1。
+// RemovePathWithProgress 是本地 OSFS 上的删除（保留给既有调用方/测试）。
 func RemovePathWithProgress(ctx context.Context, path string, report func(done int64, item string)) error {
+	return RemovePathFS(ctx, osFSDefault(), path, report)
+}
+
+// RemovePathFS 递归删除 path；ctx 取消时返回 context.Canceled。
+//
+// 计数口径与 countEntriesFS 一致：目录目标不计目录自身，只计其下条目；
+// 文件/符号链接目标计 1。
+func RemovePathFS(ctx context.Context, fsys vfs.FS, path string, report func(done int64, item string)) error {
+	if fsys == nil {
+		return errSAFUnavailable
+	}
 	counter := &removeCounter{report: report}
-	err := removePathEntries(ctx, path, counter, true)
-	// 无论成功与否都补发一次最终计数：100ms 节流会把最后几次增量吞掉，
-	// 界面上的「已删除 N/M」必须与实际一致。
+	err := removePathEntriesFS(ctx, fsys, path, counter, true)
 	if report != nil && counter.done > 0 {
 		report(counter.done, path)
 	}
@@ -621,30 +726,29 @@ func (c *removeCounter) add(path string) {
 	c.report(c.done, path)
 }
 
-// removePathEntries 是删除的递归实现。isRoot 表示当前路径是本次删除的根：
-// 目录根不计入条目数（与 CountEntries 对齐），文件根仍计 1。
-func removePathEntries(ctx context.Context, path string, counter *removeCounter, isRoot bool) error {
+// removePathEntriesFS 是删除的递归实现；isRoot 表示当前路径是本次删除的根。
+func removePathEntriesFS(ctx context.Context, fsys vfs.FS, path string, counter *removeCounter, isRoot bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	info, err := os.Lstat(path)
+	info, err := fsys.Stat(ctx, path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) || os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	if info.IsDir() {
-		entries, err := os.ReadDir(path)
-		if err != nil {
-			return err
+	if info.Dir {
+		entries, listErr := fsys.List(ctx, path)
+		if listErr != nil {
+			return listErr
 		}
 		for _, entry := range entries {
-			if err := removePathEntries(ctx, filepath.Join(path, entry.Name()), counter, false); err != nil {
+			if err := removePathEntriesFS(ctx, fsys, joinFSPath(path, entry.Name), counter, false); err != nil {
 				return err
 			}
 		}
-		if err := os.Remove(path); err != nil {
+		if err := fsys.Remove(ctx, path, false); err != nil {
 			return err
 		}
 		if !isRoot {
@@ -652,46 +756,61 @@ func removePathEntries(ctx context.Context, path string, counter *removeCounter,
 		}
 		return nil
 	}
-	if err := os.Remove(path); err != nil {
+	if err := fsys.Remove(ctx, path, false); err != nil {
 		return err
 	}
 	counter.add(path)
 	return nil
 }
 
-// CreateEntry 在 dir 下创建文件或目录；同名已存在时返回 errNameConflict。
+// CreateEntry 是本地 OSFS 上的新建（保留给既有调用方/测试）。
 func CreateEntry(dir, name string, isDir bool) error {
+	return CreateEntryFS(context.Background(), osFSDefault(), dir, name, isDir)
+}
+
+// CreateEntryFS 在 dir 下创建文件或目录；同名已存在时返回 errNameConflict。
+func CreateEntryFS(ctx context.Context, fsys vfs.FS, dir, name string, isDir bool) error {
 	cleanName, err := ParseName(name)
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(dir, cleanName)
-	if _, err := os.Lstat(path); err == nil {
+	path := joinFSPath(dir, cleanName)
+	exists, statErr := statExistsFS(ctx, fsys, path)
+	if statErr != nil {
+		return statErr
+	}
+	if exists {
 		return errNameConflict
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
 	}
 	if isDir {
-		// Mkdir 本身是原子的：并发创建同名目录会返回 EEXIST，不会覆盖。
-		return os.Mkdir(path, 0o755)
+		return fsys.Mkdir(ctx, path)
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	writer, err := fsys.Create(ctx, path)
 	if err != nil {
 		return err
 	}
-	return file.Close()
+	return writer.Close()
 }
 
-// RenameEntry 把 oldPath 重命名为同目录下的 newName，返回新路径。
-//
-// 同名已存在时返回 errNameConflict，绝不覆盖（FD-05）。
+// RenameEntry 是本地 OSFS 上的重命名（保留给既有调用方/测试）。
 func RenameEntry(oldPath, newName string) (string, error) {
+	return RenameEntryFS(context.Background(), osFSDefault(), oldPath, newName)
+}
+
+// RenameEntryFS 把 oldPath 重命名为同目录下的 newName，返回新路径。
+//
+// 仅本地文件系统支持（vfs.FS 无 rename 原语；SAF 按 FM-18 灰显）；
+// 同名已存在时返回 errNameConflict，绝不覆盖（FD-05）。
+func RenameEntryFS(ctx context.Context, fsys vfs.FS, oldPath, newName string) (string, error) {
 	cleanName, err := ParseName(newName)
 	if err != nil {
 		return "", err
 	}
-	newPath := filepath.Join(filepath.Dir(oldPath), cleanName)
-	if samePath(oldPath, newPath) {
+	if fsys == nil || fsys.Scheme() != vfs.SchemeOS {
+		return "", errRenameUnsupported
+	}
+	newPath := joinFSPath(parentFSPath(oldPath), cleanName)
+	if sameFSPath(oldPath, newPath) {
 		return newPath, nil
 	}
 	if _, err := lstatPath(newPath); err == nil {
@@ -700,9 +819,7 @@ func RenameEntry(oldPath, newName string) (string, error) {
 		return "", err
 	}
 	// 缩小 TOCTOU 窗口：rename(2) 会静默替换已存在的目标文件，因此提交前
-	// 再检查一次。两次 Lstat 与 rename 之间仍存在极窄的残留竞态（白名单
-	// 内没有 renameat2(RENAME_NOREPLACE)，无法做到完全原子）；当前实现保证
-	// 普通使用下冲突会被拦下并返回 errNameConflict。
+	// 再检查一次。
 	if _, err := lstatPath(newPath); err == nil {
 		return "", errNameConflict
 	} else if !errors.Is(err, fs.ErrNotExist) {

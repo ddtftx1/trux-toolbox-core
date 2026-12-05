@@ -36,8 +36,6 @@ type menuItem struct {
 	module   string
 	disabled string // 非空表示不可用原因（U-04）
 	pack     *packs.Package
-	// storage 为 true 表示「本地存储」融合入口（MM-01a），用自定义 argv 调用。
-	storage bool
 }
 
 // menuEntry 是一级菜单的一行：栏目（items 非空）或附加包（pack 非空）。
@@ -52,8 +50,6 @@ type menuEntry struct {
 type menuModel struct {
 	base  []menuEntry // 固定栏目（SPEC MM-01）
 	packs []menuEntry // 附加包独立栏目（追加到一级末尾，PK-08）
-	// storage 是条件出现的「本地存储」二级项（MM-01a）；nil 表示整项不出现。
-	storage *menuItem
 
 	entries []menuEntry // base（去掉空栏目）+ packs
 
@@ -96,21 +92,10 @@ func newMenuModel() *menuModel {
 func (m *menuModel) rebuild() {
 	entries := make([]menuEntry, 0, len(m.base)+len(m.packs))
 	for _, category := range m.base {
-		items := category.items
-		if m.storage != nil && category.label == menuCategoryFiles {
-			copied := make([]menuItem, 0, len(items)+1)
-			copied = append(copied, items...)
-			copied = append(copied, *m.storage)
-			items = copied
-		}
-		if len(items) == 0 {
+		if len(category.items) == 0 {
 			continue
 		}
-		entries = append(entries, menuEntry{
-			label:    category.label,
-			items:    items,
-			disabled: category.disabled,
-		})
+		entries = append(entries, category)
 	}
 	entries = append(entries, m.packs...)
 	m.entries = entries
@@ -136,12 +121,6 @@ func (m *menuModel) rebuild() {
 // setPacks 更新附加包独立栏目并重建菜单（PK-08：每包一个一级栏目）。
 func (m *menuModel) setPacks(entries []menuEntry) {
 	m.packs = entries
-	m.rebuild()
-}
-
-// setStorage 设置「文件」栏目末尾的条件项「本地存储」（MM-01a）；nil 表示不出现。
-func (m *menuModel) setStorage(item *menuItem) {
-	m.storage = item
 	m.rebuild()
 }
 

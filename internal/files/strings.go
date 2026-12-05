@@ -194,6 +194,30 @@ const (
 	scanSkippedTemplate = "已跳过 %d 项（权限不足）"
 )
 
+// SAF 虚拟路径 / FM-18 降级文案（M9）。
+const (
+	// locLocalLabel 是位置屏「本地存储」项（V-05）。
+	locLocalLabel = "本地存储"
+	// safUnavailableBaseReason 是没有 storage 能力包时的裸原因（V-02）。
+	safUnavailableBaseReason = "本地存储不可用"
+	// safReasonPreview 是 SAF 下预览不可用的原因（FM-18）。
+	safReasonPreview = "本地存储不支持预览"
+	// safReasonRename 是 SAF 下重命名不可用的原因（FM-18）。
+	safReasonRename = "本地存储不支持重命名"
+	// safReasonOwner 是 SAF 下所有者不可用的原因（FM-18）。
+	safReasonOwner = "本地存储不支持所有者"
+	// safReasonMode 是 SAF 下修改权限不可用的原因（FM-18）。
+	safReasonMode = "本地存储不支持修改权限"
+	// safReasonTime 是 SAF 下修改时间不可用的原因（FM-18）。
+	safReasonTime = "本地存储不支持修改时间"
+	// safFieldDash 是详情页 SAF 不可用字段的占位值。
+	safFieldDash = "—"
+	// errSAFTempFailed 是 SAF 解压/校验的 $TMPDIR 中转失败前缀（V-10）。
+	errSAFTempFailed = "本地存储临时文件失败: %s"
+	// skippedSymlinkLogFormat 是解压回写 SAF 时跳过符号链接的日志（FM-18）。
+	skippedSymlinkLogFormat = "已跳过符号链接：%s"
+)
+
 // 扩展包入口文案（CHG-005 / FM-07 / PK-09 / K-EXT）。
 const (
 	// extensionContextFormat 是扩展包选择屏的顶栏标题模板。

@@ -64,7 +64,7 @@ type Model struct {
 	// installed 是附加包管理列表数据（含无效/重复包，PN-01）。
 	installed []packs.Installed
 	// enabledPacks 是已启用的有效包（Scan 结果按 packs.json 过滤后），
-	// 供 VF/XD 融合扩展与「本地存储」入口使用（PK-23）。
+	// 供 VF/XD 融合扩展与文件管理器 StoragePacks 使用（PK-23）。
 	enabledPacks []packs.Package
 	// extensions 是传给文件管理器「扩展…」的已启用包（按 order/name）。
 	extensions []packs.Package
@@ -344,12 +344,6 @@ func (m *Model) activateMenuItem() (tea.Model, tea.Cmd) {
 	if item.disabled != "" {
 		m.notice = noticePackDisabledPrefix + item.disabled
 		return m, nil
-	}
-	if item.storage {
-		if item.pack == nil {
-			return m, nil
-		}
-		return m.runStoragePack(*item.pack)
 	}
 	if item.pack != nil {
 		return m.runPack(*item.pack)
@@ -633,7 +627,6 @@ func (m *Model) refreshPacks() {
 		m.enabledPacks = nil
 		m.extensions = nil
 		m.menu.setPacks(nil)
-		m.menu.setStorage(nil)
 		m.scanErrors = nil
 		return
 	}
@@ -648,27 +641,13 @@ func (m *Model) refreshPacks() {
 	}
 	m.enabledPacks = enabled
 
-	// MM-01a：有 storage 能力包时，在「文件」二级末尾追加「本地存储」；否则整项不出现。
-	storagePkg, hasStorage := packs.StorageProvider(enabled)
-	var storageItem *menuItem
-	storageName := ""
-	if hasStorage {
-		storageName = storagePkg.Name
-		item := &menuItem{label: menuLocalStorage, pack: &storagePkg, storage: true}
-		if storagePkg.Unavailable {
-			item.disabled = packMissingPrefix + ui.Sanitize(strings.Join(storagePkg.Missing, "、"))
-		}
-		storageItem = item
-	}
-	m.menu.setStorage(storageItem)
-
 	packEntries := make([]menuEntry, 0, len(enabled))
 	extensions := make([]packs.Package, 0, len(enabled))
 	for i := range enabled {
 		pkg := enabled[i]
 		// 融合式包（声明了 capabilities）不得出现在一级栏目或「扩展…」（PK-23/MM-01）；
-		// storage 能力包由 MM-01a 的「本地存储」入口承载。
-		if len(pkg.Capabilities) > 0 || pkg.Name == storageName {
+		// 本地存储入口位于文件管理器位置屏（MM-01a/V-05），由 files 通过 StoragePacks 实现。
+		if len(pkg.Capabilities) > 0 {
 			continue
 		}
 		display := ui.Sanitize(packLabel(&pkg))

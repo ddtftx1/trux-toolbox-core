@@ -3,6 +3,7 @@
 package files
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/packs"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 // SortStore 是排序设置的持久化接口（FM-10）。
@@ -45,6 +47,9 @@ type Options struct {
 	// RunExtension 在用户选中扩展包时调用，返回 tea.Cmd。
 	// selected 为多选集合（绝对路径，已排序）或单文件；multi 表示是否多选模式。
 	RunExtension func(pkg packs.Package, dir string, selected []string, multi bool) tea.Cmd
+	// StoragePacks 是声明 storage 能力的已启用附加包（M9/V-02）。
+	// 非空时位置屏出现「本地存储」，并可用第一个包提供 SAF 虚拟文件系统。
+	StoragePacks []packs.Package
 }
 
 // SelectedMsg 是 FM-15 选择模式在文件上按 Enter 后返回的消息。
@@ -103,6 +108,13 @@ type Model struct {
 	home   string
 	width  int
 	height int
+
+	// M9：当前浏览路径对应的文件系统；osFS 始终可用，safFS 取决于 StoragePacks。
+	fs    vfs.FS
+	osFS  vfs.FS
+	safFS vfs.FS
+	// safOK 表示 SAF 提供者可用（requires 齐全）；不可用时位置屏灰显。
+	safOK bool
 
 	dir           string
 	entries       []DirEntry
@@ -169,16 +181,46 @@ func New(opts Options) *Model {
 	if home, err := os.UserHomeDir(); err == nil {
 		m.home = home
 	}
+	m.osFS = vfs.NewOSFS()
+	if pkg, ok := m.storagePack(); ok {
+		m.safFS = vfs.NewSAFFS(pkg)
+		m.safOK = !pkg.Unavailable
+	}
 	m.dir = m.resolveStartDir(opts.StartDir)
+	if fsys, err := m.fsForPath(m.dir); err == nil {
+		m.fs = fsys
+	} else {
+		m.setNotice(safUnavailableBaseReason)
+		m.dir = m.defaultLocalDir()
+		m.fs = m.osFS
+	}
 	m.loadDir()
 	return m
 }
 
+// defaultLocalDir 返回 SAF 不可用时的本地回退目录（主目录或 /）。
+func (m *Model) defaultLocalDir() string {
+	if m.home != "" {
+		return m.home
+	}
+	return "/"
+}
+
 // resolveStartDir 归一化初始目录；不可用时回落到 "/" 并给出提示。
+//
+// SAF 虚拟路径不做 filepath.Abs（否则会被拼成本地绝对路径）；没有 storage 包时
+// saf:/ 不可用，界面必须说明并回退到本地目录（V-02/A-11）。
 func (m *Model) resolveStartDir(start string) string {
 	dir := start
 	if dir == "" {
 		dir = m.home
+	}
+	if vfs.IsSAF(dir) {
+		if !m.safAvailable() {
+			m.setNotice(safUnavailableBaseReason)
+			return m.defaultLocalDir()
+		}
+		return cleanSAFPath(dir)
 	}
 	if dir == "" {
 		m.setNotice(noticeNoHome)
@@ -194,7 +236,16 @@ func (m *Model) resolveStartDir(start string) string {
 
 // loadDir 重新读取当前目录并按当前排序规则排序。
 func (m *Model) loadDir() {
-	listing, err := ReadDir(m.dir)
+	ctx := context.Background()
+	if m.fs == nil {
+		m.fs = m.osFS
+	}
+	if m.currentDirIsSAF() && !m.safAvailable() {
+		m.setNotice(safUnavailableBaseReason)
+		m.entries = nil
+		return
+	}
+	listing, err := readDirFS(ctx, m.fs, m.dir)
 	if err != nil {
 		m.entries = nil
 		m.parentModTime = time.Time{}
@@ -213,15 +264,19 @@ func (m *Model) loadDir() {
 
 // loadParentModTime 读取父目录的修改时间；根目录返回零值。
 func (m *Model) loadParentModTime() time.Time {
-	parent := filepath.Dir(m.dir)
+	parent := parentFSPath(m.dir)
 	if parent == m.dir {
 		return time.Time{}
 	}
-	info, err := os.Lstat(parent)
+	if m.fs == nil {
+		return time.Time{}
+	}
+	ctx := context.Background()
+	item, err := m.fs.Stat(ctx, parent)
 	if err != nil {
 		return time.Time{}
 	}
-	return info.ModTime()
+	return item.ModTime
 }
 
 // pruneSelections 移除已不存在的选中项。
@@ -421,11 +476,14 @@ func (m *Model) handleSelectKey(msg tea.KeyMsg) tea.Cmd {
 func (m *Model) selectCurrentEntry() tea.Cmd {
 	if m.cursor == 0 {
 		// ../ 等价于目录导航；根目录不再向上。
-		parent := filepath.Dir(m.dir)
+		if isSAFRootPath(m.dir) {
+			return nil
+		}
+		parent := parentFSPath(m.dir)
 		if parent == m.dir {
 			return nil
 		}
-		m.dir = parent
+		m.setDir(parent)
 		m.cursor = 0
 		m.loadDir()
 		return nil
@@ -533,14 +591,20 @@ func (m *Model) actionTargets() []string {
 }
 
 // goParent 返回上级目录；根目录时回主菜单（K-G-02）。
+//
+// SAF 根按 V-05 回位置屏（不回到本地父目录）。
 func (m *Model) goParent() tea.Cmd {
-	parent := filepath.Dir(m.dir)
+	if isSAFRootPath(m.dir) {
+		m.openLocation()
+		return nil
+	}
+	parent := parentFSPath(m.dir)
 	if parent == m.dir {
 		// PV-04：返回主菜单前兜底关闭预览服务器。
 		m.shutdownPreview()
 		return ui.BackToMenu()
 	}
-	m.dir = parent
+	m.setDir(parent)
 	m.cursor = 0
 	m.multi = false
 	m.selected = make(map[string]bool)
@@ -551,7 +615,7 @@ func (m *Model) goParent() tea.Cmd {
 
 // enterDir 进入子目录，光标定位到 ../（K-FM-04）。
 func (m *Model) enterDir(path string) {
-	m.dir = path
+	m.setDir(cleanFSPath(path))
 	m.screen = screenList
 	m.location = nil
 	m.cursor = 0
@@ -575,6 +639,11 @@ func (m *Model) openCurrent() tea.Cmd {
 	}
 	entry, ok := m.currentEntry()
 	if !ok {
+		return nil
+	}
+	// FM-18：SAF 文件不支持预览/编辑/外部打开；只有目录进入与归档解压保留。
+	if !entry.IsDir && m.currentDirIsSAF() && entry.Kind != KindArchive {
+		m.setNotice(safReasonPreview)
 		return nil
 	}
 	switch entry.Kind {

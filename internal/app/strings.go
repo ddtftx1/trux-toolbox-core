@@ -20,13 +20,11 @@ const (
 	menuPing           = "网络Ping"
 	menuDNS            = "网络DNS解析"
 	menuMirror         = "换源"
-	// menuLocalStorage 是 storage 能力包提供的条件入口（MM-01a）。
-	menuLocalStorage = "本地存储"
-	menuDownload     = "下载"
-	menuSettings     = "设置"
-	menuPackManager  = "附加包管理"
-	menuAbout        = "关于"
-	menuQuit         = "退出"
+	menuDownload       = "下载"
+	menuSettings       = "设置"
+	menuPackManager    = "附加包管理"
+	menuAbout          = "关于"
+	menuQuit           = "退出"
 
 	// unavailablePrefix 是不可用项前缀（SPEC U-04）。
 	unavailablePrefix = "* "
@@ -104,8 +102,6 @@ const (
 	packOutputTruncated = "（附加包输出已截断，仅保留尾部）"
 	// packExtensionReturned 是文件管理器「扩展…」成功返回后的提示。
 	packExtensionReturned = "扩展已返回"
-	// packActionStorage 是本地存储融合调用的 action 值（PK-23）。
-	packActionStorage = "storage"
 
 	// —— 附加包管理（PN-01..PN-08）——
 	packManagerEmpty                    = "尚未安装任何附加包"

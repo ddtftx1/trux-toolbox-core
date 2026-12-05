@@ -5,13 +5,14 @@
 package files
 
 import (
+	"context"
 	"os"
-	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 // modalKind 标识弹窗类型。
@@ -89,7 +90,7 @@ func (m *Model) openDeleteConfirm(total int64) {
 		name := ""
 		isDir := false
 		if len(m.pendingDelete) == 1 {
-			name = filepath.Base(m.pendingDelete[0])
+			name = baseFSPath(m.pendingDelete[0])
 			if entry, ok := m.entryForPath(m.pendingDelete[0]); ok && entry.IsDir {
 				isDir = true
 			}
@@ -368,7 +369,12 @@ func (m *Model) submitRename(value string) tea.Cmd {
 		m.modal = nil
 		return nil
 	}
-	newPath, err := RenameEntry(targetPath, value)
+	targetFS, fsErr := m.fsForPath(targetPath)
+	if fsErr != nil {
+		m.modal.inputErr = fsErr.Error()
+		return nil
+	}
+	newPath, err := RenameEntryFS(context.Background(), targetFS, targetPath, value)
 	if err != nil {
 		m.modal.inputErr = err.Error()
 		return nil
@@ -379,30 +385,31 @@ func (m *Model) submitRename(value string) tea.Cmd {
 		m.setInfo(noticeRenameNoop)
 		return nil
 	}
-	info, statErr := os.Lstat(newPath)
+	entry, statErr := statDirEntryFS(context.Background(), targetFS, newPath)
 	if statErr != nil {
 		m.modal.inputErr = statErr.Error()
 		return nil
 	}
+	fillOSMetadata(&entry, targetFS)
 	m.pendingRenamePath = ""
 	if m.detail != nil && m.detail.path == targetPath {
 		m.detail.path = newPath
-		m.detail.entry = newDirEntry(info.Name(), newPath, info)
+		m.detail.entry = entry
 		m.detail.verify = nil
 	}
 	m.loadDir()
 	m.modal = nil
-	m.setInfo(renamedNotice(info.Name()))
+	m.setInfo(renamedNotice(entry.Name))
 	return nil
 }
 
 // submitNewEntry 提交新建文件/目录（FM-09）。
 func (m *Model) submitNewEntry(value string, isDir bool) tea.Cmd {
-	if err := CreateEntry(m.dir, value, isDir); err != nil {
+	if err := CreateEntryFS(context.Background(), m.fs, m.dir, value, isDir); err != nil {
 		m.modal.inputErr = err.Error()
 		return nil
 	}
-	createdPath := filepath.Join(m.dir, value)
+	createdPath := joinFSPath(m.dir, value)
 	m.loadDir()
 	for i, entry := range m.entries {
 		if entry.Path == createdPath {
@@ -422,9 +429,33 @@ func (m *Model) submitPath(value string) tea.Cmd {
 		return nil
 	}
 	path := expandHome(value, m.home)
+	if vfs.IsSAF(path) {
+		clean := cleanSAFPath(path)
+		fsys, fsErr := m.fsForPath(clean)
+		if fsErr != nil {
+			m.modal.inputErr = safUnavailableBaseReason
+			return nil
+		}
+		entry, statErr := fsys.Stat(context.Background(), clean)
+		if statErr != nil {
+			m.modal.inputErr = noticePathNotExist
+			return nil
+		}
+		if !entry.Dir {
+			m.modal.inputErr = noticePathNotDir
+			return nil
+		}
+		if _, listErr := fsys.List(context.Background(), clean); listErr != nil {
+			m.modal.inputErr = pathDeniedNotice(listErr)
+			return nil
+		}
+		m.modal = nil
+		m.enterDir(clean)
+		return nil
+	}
 	// 必须用 os.Stat（跟随符号链接）：Termux 的 /sdcard、~/storage/shared 是
 	// termux-setup-storage 创建的符号链接，用 Lstat 会把已授权存储误判成不可进入
-	// （FM-11）。悬空符号链接 Stat 失败，按「路径不存在」提示。
+	// （FM-11）。这是 M9 允许的本地路径元数据例外。
 	info, err := os.Stat(path)
 	if err != nil {
 		m.modal.inputErr = noticePathNotExist

@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -392,9 +391,16 @@ func (m *Model) pruneClipboardAfterDelete() {
 	if m.clipboard == nil {
 		return
 	}
+	ctx := context.Background()
 	kept := m.clipboard.paths[:0]
 	for _, path := range m.clipboard.paths {
-		if _, err := os.Lstat(path); err == nil {
+		fsys, err := m.fsForPath(path)
+		if err != nil {
+			kept = append(kept, path)
+			continue
+		}
+		exists, statErr := statExistsFS(ctx, fsys, path)
+		if statErr == nil && exists {
 			kept = append(kept, path)
 		}
 	}
@@ -413,9 +419,10 @@ func (m *Model) startPaste() tea.Cmd {
 	sources := append([]string(nil), m.clipboard.paths...)
 	cut := m.clipboard.cut
 	destDir := m.dir
+	destFS := m.fs
 	return m.beginOp(opPaste, opPasteTitle, screenList, func(ctx context.Context, emit func(tea.Msg) error) opDoneMsg {
 		gate := &progressGate{}
-		result, err := Paste(ctx, sources, destDir, cut, func(progress PasteProgress) {
+		result, err := PasteFS(ctx, sources, destDir, destFS, m.fsForPath, cut, func(progress PasteProgress) {
 			if !gate.allow() {
 				return
 			}
@@ -476,7 +483,11 @@ func (m *Model) startDeleteFlow() tea.Cmd {
 		total := int64(0)
 		for i, target := range targetsSnapshot {
 			base := total
-			count, err := CountEntriesWithProgress(ctx, target, func(partial int64) {
+			targetFS, fsErr := m.fsForPath(target)
+			if fsErr != nil {
+				return opDoneMsg{err: fsErr}
+			}
+			count, err := countEntriesFS(ctx, targetFS, target, func(partial int64) {
 				_ = emit(opProgressMsg{doneItems: base + partial, item: target})
 			})
 			if err != nil {
@@ -500,7 +511,11 @@ func (m *Model) startDelete() tea.Cmd {
 			base := removed
 			gate := &progressGate{}
 			partial := int64(0)
-			err := RemovePathWithProgress(ctx, target, func(done int64, item string) {
+			targetFS, fsErr := m.fsForPath(target)
+			if fsErr != nil {
+				return opDoneMsg{err: fsErr, count: removed + partial}
+			}
+			err := RemovePathFS(ctx, targetFS, target, func(done int64, item string) {
 				if done > partial {
 					partial = done
 				}
@@ -524,7 +539,11 @@ func (m *Model) startDelete() tea.Cmd {
 func (m *Model) startVerify(path, expected string) tea.Cmd {
 	return m.beginOp(opVerify, opVerifyTitle, screenDetail, func(ctx context.Context, emit func(tea.Msg) error) opDoneMsg {
 		gate := &progressGate{}
-		actual, err := HashFileSHA256(ctx, path, func(read, total int64) {
+		verifyFS, fsErr := m.fsForPath(path)
+		if fsErr != nil {
+			return opDoneMsg{err: fsErr}
+		}
+		actual, err := hashFileSHA256FS(ctx, verifyFS, path, func(read, total int64) {
 			if !gate.allow() {
 				return
 			}
@@ -537,18 +556,22 @@ func (m *Model) startVerify(path, expected string) tea.Cmd {
 	})
 }
 
-// entryForPath 在列表快照中查找路径对应的条目；找不到时退化为 Lstat。
+// entryForPath 在列表快照中查找路径对应的条目；找不到时退化为 fs.Stat。
 func (m *Model) entryForPath(path string) (DirEntry, bool) {
 	for _, entry := range m.entries {
 		if entry.Path == path {
 			return entry, true
 		}
 	}
-	info, err := os.Lstat(path)
+	fsys, err := m.fsForPath(path)
 	if err != nil {
 		return DirEntry{}, false
 	}
-	return newDirEntry(info.Name(), path, info), true
+	entry, statErr := statDirEntryFS(context.Background(), fsys, path)
+	if statErr != nil {
+		return DirEntry{}, false
+	}
+	return entry, true
 }
 
 // openExternal 用 termux-open 打开文件（15s 超时，C-03）。

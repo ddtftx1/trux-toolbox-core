@@ -1,7 +1,7 @@
 // scan.go 实现可中断的目录扫描、条目计数与文件 SHA-256 计算（FD-02, FD-04, U-05）。
 //
-// 三个函数都接受 context.Context：调用方取消后应尽快返回 context.Canceled，
-// 并在界面上说明「已中断」（A-11）。
+// M9 起所有遍历/读取都走 vfs.FS（本地 OSFS 与 SAF SAFFS 共用同一实现）；
+// 包级导出函数保留 OSFS 版本供既有调用/测试使用。
 package files
 
 import (
@@ -11,9 +11,9 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"time"
+
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 const (
@@ -33,18 +33,25 @@ type ScanProgress struct {
 	Skipped int64
 }
 
-// ScanDir 统计 root 下的条目数与累计大小（FD-01/FD-02）。
+// ScanDir 是本地 OSFS 上的目录扫描（保留给既有测试/调用方）。
+func ScanDir(ctx context.Context, root string, report func(ScanProgress)) (ScanProgress, error) {
+	return scanDirFS(ctx, osFSDefault(), root, report)
+}
+
+// scanDirFS 统计 root 下的条目数与累计大小（FD-01/FD-02）。
 //
 // 跳过权限错误并计入 Skipped，不中断整个扫描。
 // report 为 nil 时不做回调；回调至少间隔 scanReportInterval。
-func ScanDir(ctx context.Context, root string, report func(ScanProgress)) (ScanProgress, error) {
+func scanDirFS(ctx context.Context, fsys vfs.FS, root string, report func(ScanProgress)) (ScanProgress, error) {
 	if err := ctx.Err(); err != nil {
 		return ScanProgress{}, err
 	}
-	// 先显式检查根目录：filepath.WalkDir 在根 Lstat 失败时会把回调返回值当
-	// 最终错误，若不在这里拦截，「目录已消失/不可读」会被静默当成扫描成功
-	// 并显示 0 项（A-11）。
-	if _, statErr := os.Lstat(root); statErr != nil {
+	if fsys == nil {
+		return ScanProgress{}, errSAFUnavailable
+	}
+	// 先显式 stat 根目录：目录不存在/不可读时不能静默显示 0 项（A-11）。
+	rootEntry, statErr := fsys.Stat(ctx, root)
+	if statErr != nil {
 		return ScanProgress{}, statErr
 	}
 	var progress ScanProgress
@@ -52,36 +59,53 @@ func ScanDir(ctx context.Context, root string, report func(ScanProgress)) (ScanP
 	if report != nil {
 		report(progress)
 	}
+	if !rootEntry.Dir {
+		return progress, nil
+	}
 	last := time.Now()
-	walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	throttle := func() {
+		if report == nil {
+			return
 		}
+		if time.Since(last) < scanReportInterval {
+			return
+		}
+		last = time.Now()
+		report(progress)
+	}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := fsys.List(ctx, dir)
 		if err != nil {
-			progress.Skipped++
-			// 无法读取的目录直接跳过，继续扫描其余部分（FD-02）。
-			if entry != nil && entry.IsDir() {
-				return fs.SkipDir
+			return err
+		}
+		for _, item := range entries {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
-			return nil
-		}
-		if path == root {
-			return nil
-		}
-		progress.Count++
-		if !entry.IsDir() {
-			if info, infoErr := entry.Info(); infoErr == nil {
-				progress.Bytes += info.Size()
-			} else {
-				progress.Skipped++
+			path := joinFSPath(dir, item.Name)
+			progress.Count++
+			if !item.Dir && item.Size > 0 {
+				progress.Bytes += item.Size
 			}
-		}
-		if report != nil && time.Since(last) >= scanReportInterval {
-			last = time.Now()
-			report(progress)
+			throttle()
+			if item.Dir {
+				if walkErr := walk(path); walkErr != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					if errors.Is(walkErr, fs.SkipDir) {
+						continue
+					}
+					// 子目录不可读：跳过该子树，继续扫描（FD-02）。
+					progress.Skipped++
+					continue
+				}
+			}
 		}
 		return nil
-	})
+	}
+	walkErr := walk(root)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return progress, ctxErr
 	}
@@ -94,48 +118,68 @@ func ScanDir(ctx context.Context, root string, report func(ScanProgress)) (ScanP
 	return progress, nil
 }
 
-// CountEntries 统计 path 下的条目数，目录本身不计入。
-//
-// 文件返回 1；目录返回其全部后代的条目数。权限不足的条目计入 skip。
+// CountEntries 是本地 OSFS 上的条目计数（保留给既有调用方）。
 func CountEntries(ctx context.Context, path string) (count int64, err error) {
 	return CountEntriesWithProgress(ctx, path, nil)
 }
 
-// CountEntriesWithProgress 与 CountEntries 相同，但按 100ms 节流回调已统计条目数。
+// CountEntriesWithProgress 是本地 OSFS 上的条目计数（保留给既有调用方）。
 func CountEntriesWithProgress(ctx context.Context, path string, report func(count int64)) (count int64, err error) {
+	return countEntriesFS(ctx, osFSDefault(), path, report)
+}
+
+// countEntriesFS 统计 path 下的条目数，目录本身不计入。
+//
+// 文件返回 1；目录返回其全部后代的条目数。权限不足的条目被跳过。
+func countEntriesFS(ctx context.Context, fsys vfs.FS, path string, report func(count int64)) (count int64, err error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	info, statErr := os.Lstat(path)
+	if fsys == nil {
+		return 0, errSAFUnavailable
+	}
+	info, statErr := fsys.Stat(ctx, path)
 	if statErr != nil {
 		return 0, statErr
 	}
-	if !info.IsDir() {
+	if !info.Dir {
 		if report != nil {
 			report(1)
 		}
 		return 1, nil
 	}
 	last := time.Now()
-	walkErr := filepath.WalkDir(path, func(current string, entry fs.DirEntry, walkErr error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	throttle := func() {
+		if report == nil || time.Since(last) < scanReportInterval {
+			return
 		}
-		if walkErr != nil {
-			if entry != nil && entry.IsDir() {
-				return fs.SkipDir
+		last = time.Now()
+		report(count)
+	}
+	var walk func(dir string) error
+	walk = func(dir string) error {
+		entries, err := fsys.List(ctx, dir)
+		if err != nil {
+			return err
+		}
+		for _, item := range entries {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
-			return nil
-		}
-		if current != path {
 			count++
-			if report != nil && time.Since(last) >= scanReportInterval {
-				last = time.Now()
-				report(count)
+			throttle()
+			if item.Dir {
+				if walkErr := walk(joinFSPath(dir, item.Name)); walkErr != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					continue
+				}
 			}
 		}
 		return nil
-	})
+	}
+	walkErr := walk(path)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return count, ctxErr
 	}
@@ -148,27 +192,40 @@ func CountEntriesWithProgress(ctx context.Context, path string, report func(coun
 	return count, nil
 }
 
-// HashFileSHA256 计算文件的 SHA-256，返回小写十六进制串。
+// HashFileSHA256 是本地 OSFS 上的 SHA-256（保留给既有调用方）。
+func HashFileSHA256(ctx context.Context, path string, report func(read, total int64)) (string, error) {
+	return hashFileSHA256FS(ctx, osFSDefault(), path, report)
+}
+
+// countEntriesWithReportFS 在给定文件系统上计数，供删除流程使用。
+func countEntriesWithReportFS(ctx context.Context, fsys vfs.FS, path string, report func(count int64)) (int64, error) {
+	return countEntriesFS(ctx, fsys, path, report)
+}
+
+// hashFileSHA256FS 计算文件的 SHA-256，返回小写十六进制串（FD-04）。
 //
 // report 回调已读字节与总字节，至少间隔 scanReportInterval；ctx 取消时返回
-// context.Canceled（FD-04）。
-func HashFileSHA256(ctx context.Context, path string, report func(read, total int64)) (string, error) {
+// context.Canceled。SAF 由 OpenRead 负责 $TMPDIR 中转（V-10）。
+func hashFileSHA256FS(ctx context.Context, fsys vfs.FS, path string, report func(read, total int64)) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	file, err := os.Open(path)
+	if fsys == nil {
+		return "", errSAFUnavailable
+	}
+	info, err := fsys.Stat(ctx, path)
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", err
-	}
-	if info.IsDir() {
+	if info.Dir {
 		return "", errUnsupported
 	}
-	total := info.Size()
+	reader, err := fsys.OpenRead(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	defer reader.Close()
+	total := info.Size
 	hasher := sha256.New()
 	buf := make([]byte, hashChunkSize)
 	read := int64(0)
@@ -180,7 +237,7 @@ func HashFileSHA256(ctx context.Context, path string, report func(read, total in
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return "", ctxErr
 		}
-		n, readErr := file.Read(buf)
+		n, readErr := reader.Read(buf)
 		if n > 0 {
 			if _, writeErr := hasher.Write(buf[:n]); writeErr != nil {
 				return "", writeErr

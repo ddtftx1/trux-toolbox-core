@@ -14,6 +14,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 // editorMissingState 是编辑器缺失提示屏的状态。
@@ -178,6 +179,11 @@ func buildEditorCommand(lookPath func(string) (string, error), editorValue, path
 
 // openEditor 打开编辑器：缺失时进入提示屏，存在时用 tea.ExecProcess 挂起（ED-01/02）。
 func (m *Model) openEditor(path string) tea.Cmd {
+	// FM-18：SAF 文件不支持预览/编辑，外部编辑器也无法打开 saf:/ 路径。
+	if m.currentDirIsSAF() || vfs.IsSAF(path) {
+		m.setNotice(safReasonPreview)
+		return nil
+	}
 	command, err := buildEditorCommand(m.lookPath(), os.Getenv("EDITOR"), path)
 	if err != nil {
 		var lookupErr *editorLookupError

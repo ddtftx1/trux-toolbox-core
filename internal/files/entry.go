@@ -3,15 +3,12 @@
 package files
 
 import (
-	"bytes"
-	"errors"
+	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
@@ -126,24 +123,9 @@ var categoryRules = []categoryRule{
 	{KindFont, fontSuffixes},
 }
 
-// ReadDir 读取 dir 下的目录项，隐藏文件默认包含（FM-12）。
+// ReadDir 是本地 OSFS 上的目录读取（保留给既有调用方/测试）。
 func ReadDir(dir string) (DirListing, error) {
-	items, err := os.ReadDir(dir)
-	if err != nil {
-		return DirListing{}, err
-	}
-	listing := DirListing{Entries: make([]DirEntry, 0, len(items))}
-	for _, item := range items {
-		name := item.Name()
-		path := filepath.Join(dir, name)
-		info, statErr := os.Lstat(path)
-		if statErr != nil {
-			listing.Skipped++
-			continue
-		}
-		listing.Entries = append(listing.Entries, newDirEntry(name, path, info))
-	}
-	return listing, nil
+	return readDirFS(context.Background(), osFSDefault(), dir)
 }
 
 // newDirEntry 由 FileInfo 构造目录项。
@@ -217,20 +199,8 @@ func hasAnySuffix(name string, suffixes []string) bool {
 //
 // 权限位不参与判定；FUSE 路径与普通路径使用同一内容判据，因此假 +x 不会误判。
 func looksExecutable(path string) bool {
-	file, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	head := make([]byte, 4)
-	n, readErr := io.ReadFull(file, head)
-	if readErr != nil && !errors.Is(readErr, io.ErrUnexpectedEOF) && !errors.Is(readErr, io.EOF) {
-		return false
-	}
-	if n >= 4 && bytes.Equal(head[:4], []byte{0x7f, 'E', 'L', 'F'}) {
-		return true
-	}
-	return n >= 2 && head[0] == '#' && head[1] == '!'
+	head, ok := readHeadFS(context.Background(), osFSDefault(), path, 4)
+	return ok && isExecutableHead(head)
 }
 
 // LooksLikeText 判断无后缀文件是否像可打印文本（FM-04c 补充判据）。
@@ -238,24 +208,11 @@ func looksExecutable(path string) bool {
 // 只读取开头最多 512 字节；含 NUL 或非法 UTF-8 时视为非文本。
 // 空文件没有 NUL，按文本类处理。
 func LooksLikeText(path string) bool {
-	file, err := os.Open(path)
-	if err != nil {
+	head, ok := readHeadFS(context.Background(), osFSDefault(), path, 512)
+	if !ok {
 		return false
 	}
-	defer file.Close()
-	buf := make([]byte, 512)
-	n, err := file.Read(buf)
-	if err != nil && err != io.EOF {
-		return false
-	}
-	buf = buf[:n]
-	if len(buf) == 0 {
-		return true
-	}
-	if strings.IndexByte(string(buf), 0) >= 0 {
-		return false
-	}
-	return utf8.Valid(buf)
+	return looksLikeTextHead(head)
 }
 
 // IsTextPath 判断路径是否应按文本类处理（FM-04 第 4 类）。
@@ -299,7 +256,8 @@ func FormatSize(size int64) string {
 
 // FormatEntrySize 返回列表用大小：目录恒为 —（FM-03），其余按动态单位。
 func FormatEntrySize(entry DirEntry) string {
-	if entry.IsDir {
+	// FM-18/V-03：SAF 的目录/根条目 size 约定为 -1，显示 —。
+	if entry.IsDir || entry.Size < 0 {
 		return dashText
 	}
 	return FormatSize(entry.Size)

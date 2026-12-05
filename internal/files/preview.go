@@ -25,6 +25,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 const (
@@ -314,6 +315,11 @@ func isURLPathSafe(b byte) bool {
 
 // startPreview 启动预览服务器并进入预览屏（PV-01/PV-03）。
 func (m *Model) startPreview(entry DirEntry) tea.Cmd {
+	// FM-18：SAF 下预览不可用（灰显入口已拦截，这里兜底）。
+	if fsys, err := m.fsForPath(entry.Path); err != nil || fsys.Scheme() != vfs.SchemeOS {
+		m.setNotice(safReasonPreview)
+		return nil
+	}
 	listen := m.opts.Listen
 	if listen == nil {
 		listen = net.Listen

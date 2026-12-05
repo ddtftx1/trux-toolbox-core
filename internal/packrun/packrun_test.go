@@ -332,3 +332,90 @@ wait
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// TestRunRawDataRootsArray M9：data 可为 {"roots":[...]} 数组，RawData 原样保留，
+// Data（map[string]string）不强行填充、旧行为不变。
+func TestRunRawDataRootsArray(t *testing.T) {
+	t.Parallel()
+	pkg := writeFakePackage(t, `cat >/dev/null
+printf '%s\n' '{"schema":1,"ok":true,"exit":0,"data":{"roots":[{"label":"Download"},{"label":"Documents"}]}}'
+`)
+	result, err := Run(context.Background(), pkg, []string{"--op", "saf-roots"}, InvokeContext{Source: "vfs", Action: "storage"})
+	if err != nil {
+		t.Fatalf("Run 失败: %v", err)
+	}
+	if !result.OK {
+		t.Fatalf("Result.OK = false")
+	}
+	if len(result.RawData) == 0 {
+		t.Fatal("RawData 为空，应保留 data 原始 JSON")
+	}
+	var payload struct {
+		Roots []struct {
+			Label string `json:"label"`
+		} `json:"roots"`
+	}
+	if err := json.Unmarshal(result.RawData, &payload); err != nil {
+		t.Fatalf("RawData 不是合法 JSON: %v（%q）", err, string(result.RawData))
+	}
+	if len(payload.Roots) != 2 || payload.Roots[0].Label != "Download" || payload.Roots[1].Label != "Documents" {
+		t.Fatalf("roots = %+v", payload.Roots)
+	}
+	if result.Data != nil {
+		t.Fatalf("数组 data 不应填充 map[string]string，得到 %+v", result.Data)
+	}
+}
+
+// TestRunRawDataEntriesArray M9：saf-list 的 entries 数组。
+func TestRunRawDataEntriesArray(t *testing.T) {
+	t.Parallel()
+	pkg := writeFakePackage(t, `cat >/dev/null
+printf '%s\n' '{"schema":1,"ok":true,"exit":0,"data":{"entries":[{"name":"a.txt","dir":false,"size":123,"mtime":1700000000},{"name":"sub","dir":true,"size":0,"mtime":0}]}}'
+`)
+	result, err := Run(context.Background(), pkg, []string{"--op", "saf-list", "--path", "saf:/Download"}, InvokeContext{Source: "vfs", Action: "storage"})
+	if err != nil {
+		t.Fatalf("Run 失败: %v", err)
+	}
+	var payload struct {
+		Entries []struct {
+			Name  string `json:"name"`
+			Dir   bool   `json:"dir"`
+			Size  int64  `json:"size"`
+			Mtime int64  `json:"mtime"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(result.RawData, &payload); err != nil {
+		t.Fatalf("RawData 解析失败: %v（%q）", err, string(result.RawData))
+	}
+	if len(payload.Entries) != 2 {
+		t.Fatalf("entries = %+v", payload.Entries)
+	}
+	if payload.Entries[0].Name != "a.txt" || payload.Entries[0].Dir || payload.Entries[0].Size != 123 || payload.Entries[0].Mtime != 1700000000 {
+		t.Fatalf("entries[0] = %+v", payload.Entries[0])
+	}
+	if !payload.Entries[1].Dir || payload.Entries[1].Name != "sub" {
+		t.Fatalf("entries[1] = %+v", payload.Entries[1])
+	}
+}
+
+// TestRunRawDataStringObject M9：data 为字符串对象时 Data 与 RawData 同时可用（旧行为不变）。
+func TestRunRawDataStringObject(t *testing.T) {
+	t.Parallel()
+	pkg := writeFakePackage(t, `cat >/dev/null
+printf '%s\n' '{"schema":1,"ok":true,"exit":0,"data":{"algo":"SHA-512","value":"deadbeef"}}'
+`)
+	result, err := Run(context.Background(), pkg, []string{"--op", "hash", "--algo", "SHA-512"}, InvokeContext{Source: "vf", Action: "hash"})
+	if err != nil {
+		t.Fatalf("Run 失败: %v", err)
+	}
+	if result.Data["algo"] != "SHA-512" || result.Data["value"] != "deadbeef" {
+		t.Fatalf("Data = %+v", result.Data)
+	}
+	if len(result.RawData) == 0 {
+		t.Fatal("RawData 为空")
+	}
+	var raw map[string]string
+	if err := json.Unmarshal(result.RawData, &raw); err != nil || raw["value"] != "deadbeef" {
+		t.Fatalf("RawData = %q（err=%v）", string(result.RawData), err)
+	}
+}

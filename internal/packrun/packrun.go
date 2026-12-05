@@ -56,8 +56,13 @@ type Result struct {
 	OK bool
 	// Error 对应结果行的 error 字段（OK=false 时的用户可读原因）。
 	Error string
-	// Data 对应结果行的 data 对象（键值均为字符串）。
+	// Data 对应结果行的 data 对象（仅当所有值都是字符串时填充，hash 等场景用）。
 	Data map[string]string
+	// RawData 是结果行 data 字段的原始 JSON（数组/对象皆可，不要求值都是字符串）。
+	//
+	// 新增于 M9（SAF 虚拟路径等场景 data 可能是 {"roots":[...]} / {"entries":[...]}）；
+	// 旧调用方继续用 Data 即可，行为不变。
+	RawData json.RawMessage
 	// Exit 是结果行的 exit 字段；为 0 时回退到子进程实际退出码。
 	Exit int
 }
@@ -135,9 +140,7 @@ func Run(ctx context.Context, p packs.Package, argv []string, ictx InvokeContext
 
 // buildRequestLine 构造一行 JSON 请求（packs.Request，schema=1，op=invoke）。
 //
-// context.action 不在当前 packs.InvokeContext 结构里（其字段为 source/dir/selected/
-// multi），这里在编码后的 JSON 上补一个 action 字段：schema 仍为 1，旧包忽略未知
-// 字段，新包可读取 context.action。
+// packs.InvokeContext 已包含 source/action/selected 等字段（PK-23），直接使用。
 func buildRequestLine(argv []string, ictx InvokeContext) ([]byte, error) {
 	if argv == nil {
 		argv = []string{}
@@ -158,6 +161,7 @@ func buildRequestLine(argv []string, ictx InvokeContext) ([]byte, error) {
 		Cwd:    cwd,
 		Context: &packs.InvokeContext{
 			Source:   ictx.Source,
+			Action:   ictx.Action,
 			Selected: append([]string(nil), ictx.Selected...),
 		},
 	}
@@ -165,77 +169,129 @@ func buildRequestLine(argv []string, ictx InvokeContext) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf(errEncodeRequestFormat, err)
 	}
-	if ictx.Action == "" {
-		return append(encoded, '\n'), nil
-	}
-
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &payload); err != nil {
-		return nil, fmt.Errorf(errEncodeRequestFormat, err)
-	}
-	contextPayload := make(map[string]json.RawMessage)
-	if raw, ok := payload["context"]; ok {
-		_ = json.Unmarshal(raw, &contextPayload)
-	}
-	if contextPayload == nil {
-		contextPayload = make(map[string]json.RawMessage)
-	}
-	action, err := json.Marshal(ictx.Action)
-	if err != nil {
-		return nil, fmt.Errorf(errEncodeRequestFormat, err)
-	}
-	contextPayload["action"] = action
-	contextJSON, err := json.Marshal(contextPayload)
-	if err != nil {
-		return nil, fmt.Errorf(errEncodeRequestFormat, err)
-	}
-	payload["context"] = contextJSON
-	encoded, err = json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf(errEncodeRequestFormat, err)
-	}
 	return append(encoded, '\n'), nil
 }
 
-// parseOutput 解析子进程 stdout 的最后一行 JSON 结果。
-func parseOutput(stdout string, exitCode int) (Result, error) {
-	response, err := packs.ParseResult(stdout)
-	if err != nil {
-		return Result{Exit: exitCode}, err
-	}
-	data := extractData(stdout)
-	exit := response.Exit
-	if exit == 0 {
-		exit = exitCode
-	}
-	return Result{
-		OK:    response.OK,
-		Error: response.Error,
-		Data:  data,
-		Exit:  exit,
-	}, nil
+// rawResponse 是宽容的结果行视图：data 原样保留，不要求值都是字符串。
+type rawResponse struct {
+	Schema int             `json:"schema"`
+	OK     bool            `json:"ok"`
+	Exit   int             `json:"exit"`
+	Error  string          `json:"error"`
+	Data   json.RawMessage `json:"data"`
 }
 
-// extractData 从结果行中读取可选的 data 对象（packs.Response 当前未声明该字段，
-// 融合模式协议要求它存在；这里独立解析，不影响 packs 包）。
+// parseOutput 解析子进程 stdout 的最后一行 JSON 结果。
 //
-// 融合模式硬约束「stdout 只有结果行」，因此只解析最后一个非空行；解析失败时返回
-// nil Data（调用本身仍以 packs.ParseResult 的协议校验为准）。
-func extractData(stdout string) map[string]string {
+// 正常路径用 packs.ParseResult 做协议校验（schema/ANSI/提示语合并兼容）；当 data
+// 含数组等非字符串值时 packs.Response 的 map[string]string 无法解码，此时回退到
+// 宽容的 rawResponse 解析（M9：RawData 支持数组/对象）。
+func parseOutput(stdout string, exitCode int) (Result, error) {
+	response, respErr := packs.ParseResult(stdout)
+	raw, rawOK := decodeRawResult(stdout)
+	if respErr != nil && !rawOK {
+		return Result{Exit: exitCode}, respErr
+	}
+	if respErr == nil {
+		result := Result{
+			OK:    response.OK,
+			Error: response.Error,
+			Data:  response.Data,
+			Exit:  response.Exit,
+		}
+		if rawOK {
+			result.RawData = raw.Data
+			if data, ok := decodeStringData(raw.Data); ok {
+				result.Data = data
+			}
+			if result.Exit == 0 {
+				result.Exit = raw.Exit
+			}
+		}
+		if result.Exit == 0 {
+			result.Exit = exitCode
+		}
+		return result, nil
+	}
+
+	result := Result{
+		OK:      raw.OK,
+		Error:   raw.Error,
+		RawData: raw.Data,
+		Exit:    raw.Exit,
+	}
+	if data, ok := decodeStringData(raw.Data); ok {
+		result.Data = data
+	}
+	if result.Exit == 0 {
+		result.Exit = exitCode
+	}
+	return result, nil
+}
+
+// decodeStringData 把 RawData 解码为 map[string]string；非对象或含非字符串值时返回 false。
+func decodeStringData(raw json.RawMessage) (map[string]string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var data map[string]string
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, false
+	}
+	if len(data) == 0 {
+		return nil, false
+	}
+	return data, true
+}
+
+// decodeRawResult 宽容解析结果行：返回 data 原始 JSON（数组/对象均可）。
+//
+// 与 packs.ParseResult 相同的「最后一行 + 尾部 ANSI/提示语合并」策略的简化版：
+// 先尝试最后一个非空行，失败后从行尾向前有限次尝试 '{' 起始的后缀。
+func decodeRawResult(stdout string) (rawResponse, bool) {
 	line := lastNonEmptyLine(stdout)
 	if line == "" {
-		return nil
+		return rawResponse{}, false
 	}
-	var envelope struct {
-		Data map[string]string `json:"data"`
+	if response, ok := decodeRawLine(line); ok {
+		return response, true
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &envelope); err != nil {
-		return nil
+	// 兼容「提示语和结果 JSON 在同一行」：从尾部向前有限尝试。
+	const (
+		maxScanBytes  = 64 << 10
+		maxCandidates = 16
+	)
+	start := len(line) - maxScanBytes
+	if start < 0 {
+		start = 0
 	}
-	if len(envelope.Data) == 0 {
-		return nil
+	attempts := 0
+	for i := len(line) - 1; i >= start; i-- {
+		if line[i] != '{' {
+			continue
+		}
+		if attempts >= maxCandidates {
+			break
+		}
+		attempts++
+		candidate := strings.TrimRight(line[i:], " \t\r")
+		if response, ok := decodeRawLine(candidate); ok {
+			return response, true
+		}
 	}
-	return envelope.Data
+	return rawResponse{}, false
+}
+
+// decodeRawLine 解码单行结果 JSON 并校验 schema。
+func decodeRawLine(line string) (rawResponse, bool) {
+	var response rawResponse
+	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &response); err != nil {
+		return rawResponse{}, false
+	}
+	if response.Schema != 1 {
+		return rawResponse{}, false
+	}
+	return response, true
 }
 
 // lastNonEmptyLine 返回输出中最后一个非空行（去掉行尾 \r）。

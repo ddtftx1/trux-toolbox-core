@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 // locItem 是位置屏的一项。
@@ -19,6 +20,8 @@ type locItem struct {
 	notice    string // 底部提示用的裸原因（渲染层统一加 U-04 前缀）
 	available bool
 	input     bool
+	// local 表示「本地存储」（SAF 虚拟根，V-05）。
+	local bool
 }
 
 // locationState 是位置屏状态。
@@ -75,6 +78,17 @@ func (m *Model) buildLocationItems() []locItem {
 		}
 		items = append(items, entry)
 	}
+	// V-05：仅当存在 storage 能力包时出现「本地存储」；不可用时按 U-04 灰显。
+	if _, ok := m.storagePack(); ok {
+		local := locItem{label: locLocalLabel, path: vfs.SAFRoot, local: true}
+		if m.safAvailable() {
+			local.available = true
+		} else {
+			local.reason = safUnavailableBaseReason
+			local.notice = safUnavailableBaseReason
+		}
+		items = append(items, local)
+	}
 	items = append(items, locItem{label: locInputLabel, input: true, available: true})
 	return items
 }
@@ -96,6 +110,10 @@ func dirAccessible(path string) bool {
 
 // expandHome 展开 ~ 前缀；相对路径按主目录解析（FM-11）。
 func expandHome(value, home string) string {
+	// SAF 虚拟路径不是本地路径，不能按 ~ / 相对路径展开（V-01）。
+	if vfs.IsSAF(value) {
+		return value
+	}
 	switch {
 	case value == "~":
 		if home == "" {
@@ -158,6 +176,11 @@ func (m *Model) chooseLocationItem() tea.Cmd {
 		return nil
 	}
 	m.location = nil
+	if item.local {
+		// V-05：本地存储 → saf:/ 根；Esc 在根返回位置屏（goParent 处理）。
+		m.enterDir(vfs.SAFRoot)
+		return nil
+	}
 	m.enterDir(item.path)
 	return nil
 }

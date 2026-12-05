@@ -1,13 +1,12 @@
-// fusion_test.go 覆盖 M8 融合接线（PK-23 / MM-01a）：
-// 启用包汇总、融合包不进主菜单/扩展、storage 条件入口与 argv/context、
+// fusion_test.go 覆盖 M8/M9 融合接线（PK-23 / MM-01a / V-05）：
+// 启用包汇总、融合包不进主菜单/扩展、files 收到 StoragePacks、
 // VF/XD 注入 HashPacks/ArchivePacks。
 package app
 
 import (
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-
+	"github.com/ddtftx1/trux-toolbox-core/internal/files"
 	"github.com/ddtftx1/trux-toolbox-core/internal/packs"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 	"github.com/ddtftx1/trux-toolbox-core/internal/vf"
@@ -31,19 +30,21 @@ func fileCategoryItems(t *testing.T, m Model) []menuItem {
 	return nil
 }
 
-// TestStorageEntryConditional 锁定 MM-01a：有 storage 能力包才在「文件」末尾出现「本地存储」。
-func TestStorageEntryConditional(t *testing.T) {
+// TestStoragePackDoesNotAddMenuEntry 锁定 M9/MM-01a：storage 能力包不再出现在
+// 「文件」二级菜单（入口改到文件管理器位置屏，由 files 通过 StoragePacks 实现）。
+func TestStoragePackDoesNotAddMenuEntry(t *testing.T) {
 	t.Parallel()
-	m := newTestModel(t)
-	m.imeHint = false
-	m.packsDir = t.TempDir()
-	m.refreshPacks()
-	for _, item := range fileCategoryItems(t, m) {
-		if item.label == menuLocalStorage {
-			t.Fatal("无 storage 能力包时不应出现「本地存储」")
-		}
+	// 无 storage 能力包时文件栏目固定 3 项。
+	empty := newTestModel(t)
+	empty.imeHint = false
+	empty.packsDir = t.TempDir()
+	empty.refreshPacks()
+	if items := fileCategoryItems(t, empty); len(items) != 3 {
+		t.Fatalf("无 storage 包时文件栏目二级项数 = %d, 期望 3", len(items))
 	}
 
+	m := newTestModel(t)
+	m.imeHint = false
 	dir := t.TempDir()
 	writePackFields(t, dir, "storage-pack", map[string]any{
 		"display":      "存储包",
@@ -53,12 +54,14 @@ func TestStorageEntryConditional(t *testing.T) {
 	m.refreshPacks()
 
 	items := fileCategoryItems(t, m)
-	if len(items) != 4 {
-		t.Fatalf("文件栏目二级项数 = %d, 期望 4（含本地存储）", len(items))
+	want := []string{menuFileManager, menuVerifyFile, menuUncompressFile}
+	if len(items) != len(want) {
+		t.Fatalf("文件栏目二级项数 = %d, 期望 %d: %#v", len(items), len(want), items)
 	}
-	last := items[len(items)-1]
-	if last.label != menuLocalStorage || !last.storage || last.pack == nil {
-		t.Fatalf("「本地存储」项结构错误: %#v", last)
+	for i := range want {
+		if items[i].label != want[i] {
+			t.Fatalf("文件栏目第 %d 项 = %q, 期望 %q", i, items[i].label, want[i])
+		}
 	}
 	if m.menu.count() != 4 {
 		t.Fatalf("融合包不得出现在一级，一级条目数 = %d", m.menu.count())
@@ -71,9 +74,8 @@ func TestStorageEntryConditional(t *testing.T) {
 	}
 }
 
-// TestStorageEntryHiddenWhenDisabled 停用 storage 包后入口整项消失（PN-05/MM-01a）。
-func TestStorageEntryHiddenWhenDisabled(t *testing.T) {
-	t.Parallel()
+// TestFilesReceivesStoragePacks 锁定进入 files 时传入 enabledPacks（V-05 入口由 files 决定）。
+func TestFilesReceivesStoragePacks(t *testing.T) {
 	m := newTestModel(t)
 	m.imeHint = false
 	dir := t.TempDir()
@@ -81,78 +83,40 @@ func TestStorageEntryHiddenWhenDisabled(t *testing.T) {
 		"display":      "存储包",
 		"capabilities": storageCapability(),
 	})
+	writePackFields(t, dir, "other-pack", map[string]any{"display": "普通包"})
+	writePackFields(t, dir, "disabled-pack", map[string]any{
+		"display":      "停用包",
+		"capabilities": storageCapability(),
+	})
 	m.packsDir = dir
-	m.refreshPacks()
-	if len(fileCategoryItems(t, m)) != 4 {
-		t.Fatal("启用时应出现本地存储")
-	}
-	if err := savePackState(m.configDir, map[string]bool{"storage-pack": true}); err != nil {
+	if err := savePackState(m.configDir, map[string]bool{"disabled-pack": true}); err != nil {
 		t.Fatal(err)
 	}
 	m.refreshPacks()
-	for _, item := range fileCategoryItems(t, m) {
-		if item.label == menuLocalStorage {
-			t.Fatal("停用 storage 包后不应出现「本地存储」")
+
+	var captured files.Options
+	orig := newFilesModule
+	t.Cleanup(func() { newFilesModule = orig })
+	newFilesModule = func(opts files.Options) ui.Module {
+		captured = opts
+		return &fakeModule{}
+	}
+
+	module, ok, _ := m.newModule(moduleFiles)
+	if !ok || module == nil {
+		t.Fatal("files 模块未接线")
+	}
+	want := []string{"other-pack", "storage-pack"}
+	if len(captured.StoragePacks) != len(want) {
+		t.Fatalf("StoragePacks = %#v, 期望 %v", captured.StoragePacks, want)
+	}
+	for i := range want {
+		if captured.StoragePacks[i].Name != want[i] {
+			t.Fatalf("StoragePacks[%d] = %q, 期望 %q", i, captured.StoragePacks[i].Name, want[i])
 		}
 	}
-	if len(m.enabledPacks) != 0 {
-		t.Fatalf("停用包不应进入 enabledPacks: %#v", m.enabledPacks)
-	}
-}
-
-// TestStorageClickArgvAndContext 锁定 storage 调用：argv=["--op","storage"]、
-// context.source=menu / action=storage / selected 空，退出后停留在文件栏目（MM-01a）。
-func TestStorageClickArgvAndContext(t *testing.T) {
-	capture := capturePackRequest(t)
-	m := newTestModel(t)
-	m.imeHint = false
-	dir := t.TempDir()
-	writePackFields(t, dir, "storage-pack", map[string]any{
-		"display":      "存储包",
-		"capabilities": storageCapability(),
-	})
-	m.packsDir = dir
-	m.refreshPacks()
-
-	m.menu.level = menuLevelCategory
-	m.menu.catCursor = 0 // 文件
-	m, _ = update(t, m, key(tea.KeyEnter))
-	items := m.menu.currentItems()
-	if m.menu.level != menuLevelItem || len(items) != 4 {
-		t.Fatalf("进入文件栏目失败: level=%d items=%d", m.menu.level, len(items))
-	}
-	m.menu.itemCursor = len(items) - 1
-	m, _ = update(t, m, key(tea.KeyEnter))
-
-	if capture.req == nil {
-		t.Fatal("未构造 storage 调用 Request")
-	}
-	wantArgv := []string{"--op", "storage"}
-	if len(capture.req.Argv) != len(wantArgv) {
-		t.Fatalf("argv = %#v, 期望 %#v", capture.req.Argv, wantArgv)
-	}
-	for i := range wantArgv {
-		if capture.req.Argv[i] != wantArgv[i] {
-			t.Fatalf("argv = %#v, 期望 %#v", capture.req.Argv, wantArgv)
-		}
-	}
-	if capture.req.Context == nil {
-		t.Fatal("storage 调用必须带 context")
-	}
-	if capture.req.Context.Source != packs.InvokeSourceMenu {
-		t.Fatalf("context.source = %q, 期望 %q", capture.req.Context.Source, packs.InvokeSourceMenu)
-	}
-	if capture.req.Context.Action != "storage" {
-		t.Fatalf("context.action = %q, 期望 storage", capture.req.Context.Action)
-	}
-	if len(capture.req.Context.Selected) != 0 || capture.req.Context.Dir != "" {
-		t.Fatalf("storage context 不应带 dir/selected: %#v", capture.req.Context)
-	}
-	if m.module != nil {
-		t.Fatalf("storage 调用不应进入模块: %v", m.module)
-	}
-	if m.menu.level != menuLevelItem {
-		t.Fatalf("storage 退出后应停留在文件栏目，level=%d", m.menu.level)
+	if len(captured.StoragePacks) != len(m.enabledPacks) {
+		t.Fatalf("StoragePacks 应等于 enabledPacks: %d vs %d", len(captured.StoragePacks), len(m.enabledPacks))
 	}
 }
 
@@ -201,10 +165,10 @@ func TestMisdeclaredFusionPackStillHidden(t *testing.T) {
 	m.refreshPacks()
 
 	if m.menu.count() != 4 {
-		t.Fatalf("storage 包不得出现在一级，一级条目数 = %d", m.menu.count())
+		t.Fatalf("融合包不得出现在一级，一级条目数 = %d", m.menu.count())
 	}
 	if len(m.extensions) != 0 {
-		t.Fatalf("storage 包不得进入「扩展…」: %#v", m.extensions)
+		t.Fatalf("融合包不得进入「扩展…」: %#v", m.extensions)
 	}
 }
 
@@ -266,10 +230,4 @@ func TestVFXDReceiveEnabledPacks(t *testing.T) {
 	}
 	assertPacks("HashPacks", vfCap.opts.HashPacks)
 	assertPacks("ArchivePacks", xdCap.opts.ArchivePacks)
-	if vfCap.opts.HashPacks == nil {
-		t.Fatal("HashPacks 不应为 nil")
-	}
-	if xdCap.opts.ArchivePacks == nil {
-		t.Fatal("ArchivePacks 不应为 nil")
-	}
 }

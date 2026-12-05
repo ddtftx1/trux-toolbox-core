@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 // 详情页按钮下标（K-FD-03）。
@@ -99,6 +100,9 @@ func (m *Model) openDetail() tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if fsys, fsErr := m.fsForPath(entry.Path); fsErr == nil {
+		fillOSMetadata(&entry, fsys)
+	}
 	m.detail = &detailState{path: entry.Path, entry: entry}
 	m.screen = screenDetail
 	m.clearNotice()
@@ -129,9 +133,17 @@ func (m *Model) startScan() tea.Cmd {
 	ch := make(chan tea.Msg, 8)
 	detail.scan = &scanState{seq: seq, running: true, cancel: cancel, ch: ch}
 	root := detail.path
+	scanFS, fsErr := m.fsForPath(root)
+	if fsErr != nil {
+		cancel()
+		go func() {
+			deliverDone(ch, scanDoneMsg{seq: seq, err: fsErr})
+		}()
+		return waitOp(ch)
+	}
 	go func() {
 		gate := &progressGate{}
-		progress, err := ScanDir(ctx, root, func(snapshot ScanProgress) {
+		progress, err := scanDirFS(ctx, scanFS, root, func(snapshot ScanProgress) {
 			if !gate.allow() {
 				return
 			}
@@ -232,6 +244,10 @@ func (m *Model) triggerDetailButton() tea.Cmd {
 	}
 	switch wrapIndex(detail.button, 3) {
 	case detailBtnRename:
+		if !m.detailCaps().Rename {
+			detail.notice = safReasonRename
+			return nil
+		}
 		// 重命名前先中断仍在进行的目录扫描，避免扫描读到半旧路径。
 		if detail.scan != nil && detail.scan.running && detail.scan.cancel != nil {
 			detail.scan.cancelRequested = true
@@ -270,6 +286,17 @@ func (m *Model) finishVerify(msg opDoneMsg) {
 	}
 }
 
+// detailCaps 返回详情项所在文件系统的能力表。
+func (m *Model) detailCaps() vfs.Capability {
+	if m.detail == nil {
+		return m.capabilities()
+	}
+	if fsys, err := m.fsForPath(m.detail.path); err == nil {
+		return fsys.Capabilities()
+	}
+	return m.capabilities()
+}
+
 // detailRows 渲染详情页，返回恰好 height 行（U-03）。
 func (m *Model) detailRows(width, height int) []viewRow {
 	if height <= 0 {
@@ -284,8 +311,13 @@ func (m *Model) detailRows(width, height int) []viewRow {
 			[]string{btnRename, btnVerify, btnClose}, 0, false, width)}
 		return rows
 	}
+	buttonLabels := []string{btnRename, btnVerify, btnClose}
+	if !m.detailCaps().Rename {
+		// FM-18/U-04：SAF 下重命名不可用，按钮前加 * 并显示原因。
+		buttonLabels[0] = "* " + safReasonRename
+	}
 	buttonRow := viewRow{text: renderChoiceRow(
-		[]string{btnRename, btnVerify, btnClose}, detail.button, detail.focus == detailButtonFocus, width)}
+		buttonLabels, detail.button, detail.focus == detailButtonFocus, width)}
 	const labelWidth = 10
 	rows := make([]viewRow, 0, height)
 	appendField := func(index int, label, value string) {
@@ -295,6 +327,20 @@ func (m *Model) detailRows(width, height int) []viewRow {
 		}
 		// fieldLine 内部已做 ui.Sanitize，避免文件名/路径中的控制字符进入终端。
 		rows = append(rows, viewRow{text: fieldLine(label, value, labelWidth, width), kind: kind})
+	}
+	caps := m.detailCaps()
+	appendSAFUnavailableField := func(index int, label, reason string) {
+		// U-04：SAF 下不可用字段显示 —，行首 * 与裸原因由渲染层加。
+		textWidth := width - unavailableMarkWidth
+		if textWidth < 1 {
+			textWidth = 1
+		}
+		line := ui.PadRight(ui.Sanitize(label), labelWidth) + safFieldDash + "  " + reason
+		kind := rowUnavailable
+		if detail.focus == index {
+			kind = rowUnavailableCursor
+		}
+		rows = append(rows, viewRow{text: ui.TruncateEllipsis(line, textWidth), kind: kind})
 	}
 	appendField(0, fieldName, detail.entry.Name)
 	appendField(1, fieldFormat, FormatLabel(detail.entry))
@@ -310,10 +356,19 @@ func (m *Model) detailRows(width, height int) []viewRow {
 			rows = append(rows, viewRow{text: padDisplay(scanFailedNotice(detail.scan.err), width), kind: rowError})
 		}
 	}
-	appendField(3, fieldOwner, FormatOwner(detail.entry.UID, detail.entry.GID))
-	appendField(4, fieldMode, FormatMode(detail.entry.Mode))
+	if caps.Chmod {
+		appendField(3, fieldOwner, FormatOwner(detail.entry.UID, detail.entry.GID))
+		appendField(4, fieldMode, FormatMode(detail.entry.Mode))
+	} else {
+		appendSAFUnavailableField(3, fieldOwner, safReasonOwner)
+		appendSAFUnavailableField(4, fieldMode, safReasonMode)
+	}
 	appendField(5, fieldCreated, FormatTimeSeconds(detail.entry.Created))
-	appendField(6, fieldModTime, FormatTimeSeconds(detail.entry.ModTime))
+	if caps.Chmod {
+		appendField(6, fieldModTime, FormatTimeSeconds(detail.entry.ModTime))
+	} else {
+		appendSAFUnavailableField(6, fieldModTime, safReasonTime)
+	}
 	if detail.verify != nil {
 		rows = append(rows, m.verifyRows(detail.verify, width)...)
 	}
@@ -342,7 +397,7 @@ func (m *Model) detailSizeText() string {
 		return dashText
 	}
 	if !detail.entry.IsDir {
-		return FormatSize(detail.entry.Size)
+		return FormatEntrySize(detail.entry)
 	}
 	scan := detail.scan
 	switch {

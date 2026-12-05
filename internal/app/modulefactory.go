@@ -26,8 +26,9 @@ var lookPath = executil.LookPath
 // newVFModule/newXDModule 是融合模块构造入口；测试可替换以检查注入的
 // 启用包列表（HashPacks / ArchivePacks，PK-23）。
 var (
-	newVFModule = func(opts vf.Options) ui.Module { return vf.New(opts) }
-	newXDModule = func(opts xd.Options) ui.Module { return xd.New(opts) }
+	newFilesModule = func(opts files.Options) ui.Module { return files.New(opts) }
+	newVFModule    = func(opts vf.Options) ui.Module { return vf.New(opts) }
+	newXDModule    = func(opts xd.Options) ui.Module { return xd.New(opts) }
 )
 
 // packDoneMsg 是附加包子进程结束后的回调消息。
@@ -79,21 +80,23 @@ func (m Model) createModule(key string) (ui.Module, bool, string) {
 		homeWarning = noticeHomeDirFailed
 	}
 	picker := files.Options{
-		StartDir:  home,
-		SortStore: fileSortStore{dir: m.configDir},
-		LookPath:  lookPath,
+		StartDir:     home,
+		SortStore:    fileSortStore{dir: m.configDir},
+		LookPath:     lookPath,
+		StoragePacks: m.enabledPacks,
 	}
 	switch key {
 	case moduleFiles:
 		runExtension := func(pkg packs.Package, dir string, selected []string, multi bool) tea.Cmd {
 			return runExtensionCmd(pkg, dir, selected, multi)
 		}
-		return files.New(files.Options{
+		return newFilesModule(files.Options{
 			StartDir:     home,
 			SortStore:    fileSortStore{dir: m.configDir},
 			LookPath:     lookPath,
 			Extensions:   m.extensions,
 			RunExtension: runExtension,
+			StoragePacks: m.enabledPacks,
 		}), true, homeWarning
 	case moduleVF:
 		return newVFModule(vf.Options{
@@ -169,25 +172,9 @@ func (m Model) runPack(pkg packs.Package) (tea.Model, tea.Cmd) {
 	return m.startPack(pkg, packs.InvokeContext{Source: packs.InvokeSourceMenu}, false)
 }
 
-// runStoragePack 是 MM-01a 的「本地存储」入口：argv 固定为 ["--op","storage"]，
-// context.source=menu / action=storage，界面由包自己通过 TTY 绘制（PK-12/PK-23）。
-func (m Model) runStoragePack(pkg packs.Package) (tea.Model, tea.Cmd) {
-	invokeCtx := packs.InvokeContext{
-		Source: packs.InvokeSourceMenu,
-		Action: packActionStorage,
-	}
-	return m.startPackWithArgs(pkg, []string{"--op", packActionStorage}, invokeCtx, false)
-}
-
 // startPack 用 tea.ExecProcess 挂起 TUI 执行附加包（PK-02）。
 // fromFiles=true 时请求带 context.source=fm，完成后保留文件管理器（K-EXT）。
 func (m Model) startPack(pkg packs.Package, invokeCtx packs.InvokeContext, fromFiles bool) (tea.Model, tea.Cmd) {
-	return m.startPackWithArgs(pkg, pkg.Args, invokeCtx, fromFiles)
-}
-
-// startPackWithArgs 与 startPack 相同，但允许调用方覆盖 Request.Argv
-// （融合调用如 storage/hash 需要主包追加参数，PK-23）。
-func (m Model) startPackWithArgs(pkg packs.Package, args []string, invokeCtx packs.InvokeContext, fromFiles bool) (tea.Model, tea.Cmd) {
 	var stdout, stderr bytes.Buffer
 	cwd, cwdErr := os.Getwd()
 	if cwdErr != nil {
@@ -199,6 +186,7 @@ func (m Model) startPackWithArgs(pkg packs.Package, args []string, invokeCtx pac
 	} else {
 		m.notice = ""
 	}
+	args := pkg.Args
 	if args == nil {
 		args = []string{}
 	}

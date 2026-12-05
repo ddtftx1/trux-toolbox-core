@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vfs"
 )
 
 // actionKind 是操作菜单里的动作类型（FM-09 操作集）。
@@ -44,6 +45,10 @@ const (
 type actionItem struct {
 	label string
 	kind  actionKind
+	// disabled 表示当前文件系统不支持该操作（FM-18：灰显不隐藏）。
+	disabled bool
+	// reason 是不可用原因（U-04 裸原因）。
+	reason string
 }
 
 // actionCell 是网格展开后的一个单元（记录逻辑行列与行优先序号）。
@@ -71,18 +76,29 @@ const actionMenuNarrowWidth = 40
 // newFileActionMenu 构造文件项上的操作菜单（10 项，2 列 × 5 行）。
 //
 // showExtension 为 true 时追加第 6 行左格「扩展…」（右格留空、不可选中，PK-09）。
-func newFileActionMenu(entryName string, showExtension bool) *actionGrid {
+// FM-18：SAF 下「打开（预览）」与「重命名」灰显（item 前加 * 并显示原因）。
+func newFileActionMenu(entry DirEntry, caps vfs.Capability, showExtension bool) *actionGrid {
+	openItem := actionItem{label: btnOpen, kind: actionOpen}
+	// 目录进入与归档解压不属于「预览」，SAF 下仍可用（FM-18）。
+	openSupported := entry.IsDir || entry.Kind == KindArchive
+	if !caps.Preview && !openSupported {
+		openItem = actionItem{label: "* " + safReasonPreview, kind: actionOpen, disabled: true, reason: safReasonPreview}
+	}
+	renameItem := actionItem{label: btnRename, kind: actionRename}
+	if !caps.Rename {
+		renameItem = actionItem{label: "* " + safReasonRename, kind: actionRename, disabled: true, reason: safReasonRename}
+	}
 	rows := [][]actionItem{
-		{{btnOpen, actionOpen}, {btnDetail, actionDetail}},
-		{{btnCopy, actionCopy}, {btnCut, actionCut}},
-		{{btnPaste, actionPaste}, {btnDelete, actionDelete}},
-		{{btnRename, actionRename}, {btnMulti, actionMulti}},
-		{{btnLocation, actionLocation}, {btnSort, actionSort}},
+		{openItem, {label: btnDetail, kind: actionDetail}},
+		{{label: btnCopy, kind: actionCopy}, {label: btnCut, kind: actionCut}},
+		{{label: btnPaste, kind: actionPaste}, {label: btnDelete, kind: actionDelete}},
+		{renameItem, {label: btnMulti, kind: actionMulti}},
+		{{label: btnLocation, kind: actionLocation}, {label: btnSort, kind: actionSort}},
 	}
 	if showExtension {
-		rows = append(rows, []actionItem{{btnExtension, actionExtension}})
+		rows = append(rows, []actionItem{{label: btnExtension, kind: actionExtension}})
 	}
-	return &actionGrid{title: entryName, rows: rows}
+	return &actionGrid{title: ui.Sanitize(entry.Name), rows: rows}
 }
 
 // newParentActionMenu 构造 ../ 上的操作菜单（5 项，2 列 × 3 行）。
@@ -90,9 +106,9 @@ func newParentActionMenu() *actionGrid {
 	return &actionGrid{
 		title: menuTitleParent,
 		rows: [][]actionItem{
-			{{btnPaste, actionPaste}, {btnNew, actionNew}},
-			{{btnMulti, actionMulti}, {btnLocation, actionLocation}},
-			{{btnSort, actionSort}},
+			{{label: btnPaste, kind: actionPaste}, {label: btnNew, kind: actionNew}},
+			{{label: btnMulti, kind: actionMulti}, {label: btnLocation, kind: actionLocation}},
+			{{label: btnSort, kind: actionSort}},
 		},
 	}
 }
@@ -199,7 +215,7 @@ func (m *Model) openActionMenu() {
 	if !ok {
 		return
 	}
-	m.menu = newFileActionMenu(ui.Sanitize(entry.Name), m.canShowExtension(entry))
+	m.menu = newFileActionMenu(entry, m.capabilities(), m.canShowExtension(entry))
 }
 
 // handleMenuKey 处理操作菜单按键：只认 ↑↓←→ Enter Esc/q（K-FM-02）。
@@ -225,7 +241,12 @@ func (m *Model) handleMenuKey(msg tea.KeyMsg) tea.Cmd {
 			return nil
 		}
 		m.menu = nil
-		return m.executeMenuAction(item.kind)
+		if item.disabled {
+			// FM-18/U-04：不可用项可聚焦，但 Enter 只说明原因。
+			m.setNotice(item.reason)
+			return nil
+		}
+		return m.executeMenuAction(item)
 	case "esc", "q":
 		m.menu = nil
 	}
@@ -233,8 +254,8 @@ func (m *Model) handleMenuKey(msg tea.KeyMsg) tea.Cmd {
 }
 
 // executeMenuAction 执行菜单动作；复用列表/详情的既有实现（FM-09）。
-func (m *Model) executeMenuAction(kind actionKind) tea.Cmd {
-	switch kind {
+func (m *Model) executeMenuAction(item actionItem) tea.Cmd {
+	switch item.kind {
 	case actionOpen:
 		return m.openCurrent()
 	case actionDetail:
