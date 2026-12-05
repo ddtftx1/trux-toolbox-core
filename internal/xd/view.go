@@ -51,13 +51,19 @@ func (m *Model) Hints() []ui.Hint {
 			return m.picker.Hints()
 		}
 		return nil
-	case screenMethod:
+	case screenAction:
 		return []ui.Hint{
 			{Keys: hintKeysArrows, Desc: descChoose},
 			{Keys: hintKeysEnter, Desc: descConfirm},
 			{Keys: hintKeysEsc, Desc: descBack},
 		}
-	case screenInput:
+	case screenMethod, screenCompressSource:
+		return []ui.Hint{
+			{Keys: hintKeysArrows, Desc: descChoose},
+			{Keys: hintKeysEnter, Desc: descConfirm},
+			{Keys: hintKeysEsc, Desc: descBack},
+		}
+	case screenInput, screenCompressInput, screenTarget, screenCompressOutput:
 		return []ui.Hint{
 			{Keys: hintKeysEnter, Desc: descSubmit},
 			{Keys: hintKeysEsc, Desc: descCancel},
@@ -68,11 +74,6 @@ func (m *Model) Hints() []ui.Hint {
 			{Keys: hintKeysEnter, Desc: descConfirm},
 			{Keys: hintKeysEsc, Desc: descBack},
 		}
-	case screenTarget:
-		return []ui.Hint{
-			{Keys: hintKeysEnter, Desc: descSubmit},
-			{Keys: hintKeysEsc, Desc: descBack},
-		}
 	case screenConfirmMerge:
 		return []ui.Hint{
 			{Keys: hintKeysYes, Desc: descMerge},
@@ -80,6 +81,9 @@ func (m *Model) Hints() []ui.Hint {
 			{Keys: hintKeysLR, Desc: descSwitch},
 		}
 	case screenRunning:
+		if m.runningMode == modeCompress {
+			return []ui.Hint{{Keys: hintKeysCtrlCEsc, Desc: descInterrupt}}
+		}
 		return []ui.Hint{{Keys: hintKeysCtrlC, Desc: descInterrupt}}
 	case screenConfirmZipBomb:
 		return []ui.Hint{
@@ -87,14 +91,43 @@ func (m *Model) Hints() []ui.Hint {
 			{Keys: hintKeysNo, Desc: descCancel},
 			{Keys: hintKeysLR, Desc: descSwitch},
 		}
-	case screenResult:
+	case screenConfirmOverwrite:
 		return []ui.Hint{
+			{Keys: hintKeysYes, Desc: descOverwrite},
+			{Keys: hintKeysNo, Desc: descCancel},
 			{Keys: hintKeysLR, Desc: descSwitch},
-			{Keys: hintKeysEnter, Desc: descExecute},
-			{Keys: hintKeysEsc, Desc: descMethod},
 		}
+	case screenCompressFormat:
+		return []ui.Hint{
+			{Keys: hintKeysArrows, Desc: descChoose},
+			{Keys: hintKeysEnter, Desc: descConfirm},
+			{Keys: hintKeysEsc, Desc: descBack},
+		}
+	case screenResult:
+		return resultHints(m)
 	default:
 		return nil
+	}
+}
+
+// resultHints 返回结果页底栏提示（压缩失败只有「返回」一个按钮）。
+func resultHints(m *Model) []ui.Hint {
+	twoButtons := m.resultMode == modeExtract ||
+		(m.resultMode == modeCompress && m.result.status == resultSuccess)
+	if !twoButtons {
+		return []ui.Hint{
+			{Keys: hintKeysEnter, Desc: descExecute},
+			{Keys: hintKeysEsc, Desc: descCompress},
+		}
+	}
+	escDesc := descMethod
+	if m.resultMode == modeCompress {
+		escDesc = descCompress
+	}
+	return []ui.Hint{
+		{Keys: hintKeysLR, Desc: descSwitch},
+		{Keys: hintKeysEnter, Desc: descExecute},
+		{Keys: hintKeysEsc, Desc: escDesc},
 	}
 }
 
@@ -116,13 +149,39 @@ func (m *Model) renderScreen(width, height int) []string {
 		lines = m.zipBombLines(width)
 	case screenResult:
 		lines = m.resultLines(width, height)
-	default:
+	case screenCompressSource:
+		lines = m.compressSourceLines(width)
+	case screenCompressInput:
+		lines = m.compressInputLines(width)
+	case screenCompressFormat:
+		lines = m.compressFormatLines(width)
+	case screenCompressOutput:
+		lines = m.compressOutputLines(width)
+	case screenConfirmOverwrite:
+		lines = m.overwriteLines(width)
+	case screenMethod:
 		lines = m.methodLines(width)
+	default:
+		lines = m.actionLines(width)
 	}
 	return fitLines(lines, width, height)
 }
 
-// methodLines 渲染「选择方式」屏（K-VF-01）。
+// actionLines 渲染首屏动作选择：解压文件 / 压缩文件 / 取消。
+func (m *Model) actionLines(width int) []string {
+	lines := []string{actionTitle, ""}
+	labels := []string{actionExtract, actionCompress, methodCancel}
+	for index, label := range labels {
+		marker := "  "
+		if index == m.actionCursor {
+			marker = "› "
+		}
+		lines = append(lines, marker+label)
+	}
+	return lines
+}
+
+// methodLines 渲染解压「选择方式」屏（K-VF-01）。
 func (m *Model) methodLines(width int) []string {
 	lines := []string{methodTitle, ""}
 	labels := []string{methodByInput, methodByPicker, methodCancel}
@@ -180,11 +239,17 @@ func (m *Model) mergeLines(width int) []string {
 	return lines
 }
 
-// runningLines 渲染解压执行屏：标题 + 目标 + 进度 + 日志尾部（U-05）。
+// runningLines 渲染执行屏：标题 + 目标 + 进度 + 日志尾部（U-05）。
 func (m *Model) runningLines(width, height int) []string {
+	title := runningTitle
+	targetLabel := runningTarget
+	if m.runningMode == modeCompress {
+		title = compressRunningTitle
+		targetLabel = compressOutputLabel
+	}
 	lines := []string{
-		runningTitle,
-		runningTarget + shortPath(m.targetPath, width-ui.Width(runningTarget)),
+		title,
+		targetLabel + shortPath(m.targetPath, width-ui.Width(targetLabel)),
 		m.progressLine(width),
 	}
 	if rest := height - len(lines); rest >= 2 {
@@ -206,11 +271,97 @@ func (m *Model) zipBombLines(width int) []string {
 	return lines
 }
 
-// resultLines 渲染完成/错误页：目标路径、条目数或错误、按钮（XD-06）。
+// compressSourceLines 渲染压缩源选择屏。
+func (m *Model) compressSourceLines(width int) []string {
+	lines := []string{compressSourceTitle, ""}
+	labels := []string{compressByInput, compressByPicker, methodCancel}
+	for index, label := range labels {
+		marker := "  "
+		if index == m.compressSourceCursor {
+			marker = "› "
+		}
+		lines = append(lines, marker+label)
+	}
+	return lines
+}
+
+// compressInputLines 渲染手打压缩源路径屏。
+func (m *Model) compressInputLines(width int) []string {
+	lines := []string{compressInputTitle, ""}
+	lines = append(lines, ui.InputLine(compressInputLabel, m.compressSourceInput, width))
+	if m.compressSourceErr != "" {
+		lines = append(lines, wrapLines(m.compressSourceErr, width)...)
+	} else {
+		lines = append(lines, "")
+	}
+	lines = append(lines, "")
+	lines = append(lines, inputHint)
+	return lines
+}
+
+// compressFormatLines 渲染格式选择屏；不可用项显示「* … 缺少 <tool>」。
+func (m *Model) compressFormatLines(width int) []string {
+	lines := []string{compressFormatTitle, ""}
+	for index, format := range m.compressFormats {
+		marker := "  "
+		if index == m.compressFormatIdx {
+			marker = "› "
+		}
+		line := marker + format.label
+		if !format.available {
+			line = marker + "* " + format.label + sprintf(formatMissingFmt, format.tool)
+			if format.rar {
+				line += formatRarNote
+			}
+		}
+		lines = append(lines, ui.TruncateEllipsis(ui.Sanitize(line), width))
+	}
+	if m.compressNotice != "" {
+		lines = append(lines, "")
+		lines = append(lines, wrapLines(m.compressNotice, width)...)
+	}
+	return lines
+}
+
+// compressOutputLines 渲染输出路径屏（显示源/格式/默认输出）。
+func (m *Model) compressOutputLines(width int) []string {
+	format := m.currentCompressFormat()
+	lines := []string{compressOutputTitle, ""}
+	lines = append(lines, compressSourceLabel+shortPath(m.compressSource, width-ui.Width(compressSourceLabel)))
+	lines = append(lines, compressFormatLabel+format.label)
+	lines = append(lines, "")
+	lines = append(lines, ui.InputLine(compressOutLabel, m.compressOutput, width))
+	if m.compressOutputErr != "" {
+		lines = append(lines, wrapLines(m.compressOutputErr, width)...)
+	}
+	return lines
+}
+
+// overwriteLines 渲染输出已存在时的覆盖确认屏。
+func (m *Model) overwriteLines(width int) []string {
+	prompt := sprintf(overwritePromptFmt, m.compressPendingPath)
+	lines := []string{overwriteTitle, ""}
+	lines = append(lines, wrapLines(prompt, width)...)
+	lines = append(lines, "")
+	lines = append(lines, renderButtons([]string{btnOverwrite, btnCancel}, m.confirmFocus, width))
+	return lines
+}
+
+// resultLines 渲染完成/错误页：目标路径、大小/耗时/条目数或错误、按钮。
 func (m *Model) resultLines(width, height int) []string {
-	lines := []string{m.resultTitle(), ""}
-	lines = append(lines, wrapLines(resultTargetLabel+m.result.target, width)...)
-	if m.result.status == resultSuccess && m.result.total > 0 {
+	title := m.resultTitle()
+	targetLabel := resultTargetLabel
+	if m.resultMode == modeCompress {
+		targetLabel = compressOutputResultLabel
+	}
+	lines := []string{title, ""}
+	lines = append(lines, wrapLines(targetLabel+m.result.target, width)...)
+	if m.resultMode == modeCompress {
+		if m.result.status == resultSuccess {
+			lines = append(lines, sprintf(resultSizeFmt, formatBytes(m.result.size)))
+			lines = append(lines, sprintf(resultElapsedFmt, formatElapsed(m.result.elapsed)))
+		}
+	} else if m.result.status == resultSuccess && m.result.total > 0 {
 		lines = append(lines, fmt.Sprintf(resultCountTotalFmt, m.result.entries, m.result.total))
 	} else if m.result.entries > 0 {
 		lines = append(lines, fmt.Sprintf(resultCountFmt, m.result.entries))
@@ -219,14 +370,21 @@ func (m *Model) resultLines(width, height int) []string {
 		lines = append(lines, "")
 		lines = append(lines, wrapLines(m.result.errText, width)...)
 	}
+	buttons := []string{btnBack, btnAgain}
+	if m.resultMode == modeCompress {
+		buttons = []string{btnBack, btnCompressAgain}
+		if m.result.status != resultSuccess {
+			buttons = []string{btnBack}
+		}
+	}
 	// 底部固定两行：空行 + 按钮栏。
 	if height >= 2 {
 		if room := height - 2; len(lines) > room {
 			lines = lines[:room]
 		}
-		lines = append(lines, "", renderButtons([]string{btnBack, btnAgain}, m.resultFocus, width))
+		lines = append(lines, "", renderButtons(buttons, m.resultFocus, width))
 	} else if height == 1 {
-		lines = []string{renderButtons([]string{btnBack, btnAgain}, m.resultFocus, width)}
+		lines = []string{renderButtons(buttons, m.resultFocus, width)}
 	}
 	return lines
 }
@@ -239,8 +397,14 @@ func (m *Model) resultTitle() string {
 	case resultCanceled:
 		return resultCanceledTitle
 	case resultError:
+		if m.resultMode == modeCompress {
+			return compressErrorTitle
+		}
 		return resultErrorTitle
 	default:
+		if m.resultMode == modeCompress {
+			return compressSuccessTitle
+		}
 		return resultSuccessTitle
 	}
 }
@@ -384,4 +548,9 @@ func tailStrings(lines []string, n int) []string {
 		lines = lines[len(lines)-n:]
 	}
 	return lines
+}
+
+// sprintf 是 fmt.Sprintf 的包内简写（避免 view.go 直接 import fmt 以外的格式化点）。
+func sprintf(format string, args ...any) string {
+	return fmt.Sprintf(format, args...)
 }

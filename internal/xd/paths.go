@@ -1,7 +1,9 @@
-// paths.go 负责压缩包路径/目标路径的展开与默认目录推导（SPEC XD-04）。
+// paths.go 负责压缩包/压缩源/目标/输出路径的展开、默认值推导与校验（SPEC XD-04）。
 package xd
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,4 +92,113 @@ func defaultTargetDir(archivePath string) string {
 		stem = fallbackTargetName
 	}
 	return filepath.Join(dir, stem)
+}
+
+// defaultCompressOutput 返回压缩源的默认输出路径：源同目录 + basename + 格式扩展名。
+func defaultCompressOutput(source string, format compressFormat) string {
+	return filepath.Join(filepath.Dir(source), filepath.Base(source)+format.ext)
+}
+
+// resolveCompressSource 展开压缩源路径；返回空串时 errText 为红字文案。
+func (m *Model) resolveCompressSource(raw string) (string, string) {
+	value := strings.TrimSpace(raw)
+	switch {
+	case value == "":
+		return "", errPathEmpty
+	case strings.ContainsRune(value, 0):
+		return "", errPathInvalidChar
+	default:
+		return m.expandPath(value), ""
+	}
+}
+
+// validateCompressSource 校验压缩源：必须存在、不是符号链接、是普通文件或目录、且可读。
+func validateCompressSource(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return errSourceNotExist
+		}
+		return errSourceNotExist
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errSourceSymlink
+	}
+	switch {
+	case info.IsDir():
+		if _, readErr := os.ReadDir(path); readErr != nil {
+			return errSourceNotReadable
+		}
+	case info.Mode().IsRegular():
+		file, openErr := os.Open(path)
+		if openErr != nil {
+			return errSourceNotReadable
+		}
+		_ = file.Close()
+	default:
+		return errSourceNotFile
+	}
+	return ""
+}
+
+// resolveCompressOutput 展开并规范化输出路径：空/NUL/目录路径报错，缺扩展名时按所选格式补；
+// 扩展名决定实际格式（SPEC XC-03）：无法识别报错；与所选不同时返回提示并按扩展名执行，
+// 但该格式的工具不可用时拒绝。
+func (m *Model) resolveCompressOutput(raw string, selected compressFormat) (string, string, string) {
+	value := strings.TrimSpace(raw)
+	switch {
+	case value == "":
+		return "", "", errOutputEmpty
+	case strings.ContainsRune(value, 0):
+		return "", "", errPathInvalidChar
+	case strings.HasSuffix(value, string(filepath.Separator)):
+		return "", "", errOutputIsDir
+	}
+	path := m.expandPath(value)
+	// 缺扩展名时按所选格式自动补（例如 "a" → "a.zip"）。
+	if filepath.Ext(path) == "" {
+		path += selected.ext
+	}
+	actual := archive.DetectFormat(path)
+	if actual == archive.Unknown {
+		return "", "", errOutputExtUnknown
+	}
+	notice := ""
+	if actual != selected.format {
+		actualFormat := m.compressFormatFor(actual)
+		if !actualFormat.available {
+			return "", "", compressUnavailableText(actualFormat.tool, actualFormat.pkg, actualFormat.rar)
+		}
+		notice = sprintf(compressByExtFormat, actualFormat.ext)
+	}
+	return path, notice, ""
+}
+
+// dirWritable 判断目录可写：在目录内创建并删除一个临时探针文件。
+func dirWritable(dir string) bool {
+	probe, err := os.CreateTemp(dir, ".trux-xd-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+// isWithinDir 报告 child 是否位于 parent 目录内部（child==parent 返回 false）。
+func isWithinDir(parent, child string) bool {
+	parentAbs, err := filepath.Abs(parent)
+	if err != nil {
+		return false
+	}
+	childAbs, err := filepath.Abs(child)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(parentAbs, childAbs)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

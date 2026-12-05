@@ -37,4 +37,24 @@ const (
 	skippedSymlinkFormat     = "已跳过符号链接条目: %s"
 	skippedSymlinkPathFormat = "已跳过经过符号链接的条目: %s"
 	gbkFallbackFormat        = "文件名 GBK 解码失败，已保留原始字节: %q"
+	skippedNonRegularFormat  = "已跳过非普通文件: %s"
+
+	// 压缩（Compress）相关。
+	compressNoSourcesMessage      = "没有要压缩的源文件"
+	compressSourceFailedFormat    = "读取源文件 %s 失败: %w"
+	compressOverlapSourcesFormat  = "源路径互相包含，无法压缩: %s 与 %s"
+	compressTargetInsideSourceFmt = "目标文件不能位于要压缩的目录内部: %s"
+	compressTargetEqualsSourceFmt = "目标文件不能与源文件相同: %s"
+	compressRootSourceMessage     = "不能压缩文件系统根目录"
+	compressBaseFailedFormat      = "计算压缩基准目录失败: %w"
+	compressDstIsDirFormat        = "目标路径已存在且是目录: %s"
+	compressTempPrepareFormat     = "准备临时文件 %s 失败: %w"
+	compressExternalFailedFormat  = "外部工具 %s 压缩失败: %w"
+	compressFileFailedFormat      = "压缩 %s 失败: %w"
+	compressOutputMissingFormat   = "外部工具未生成目标文件: %s"
+	compressRenameFailedFormat    = "重命名临时文件 %s 到 %s 失败: %w"
+	// compressTempSuffix 是压缩中的临时文件后缀，成功后 rename 到目标。
+	compressTempSuffix = ".truxpart"
+	// rarCreateHint 说明为什么需要 rar 命令（unRAR 授权限制，SPEC AR-01/AR-04）。
+	rarCreateHint = "unrar 只能解压，创建 rar 需要 rar 命令"
 )

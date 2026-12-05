@@ -10,18 +10,23 @@ const (
 	contextModule = "解压缩文件"
 	contextPicker = "解压缩文件 / 选择压缩包"
 
-	// 「选择方式」屏（SPEC XD-02 / K-VF-01）。
+	// 首屏动作选择：解压文件 / 压缩文件 / 取消。
+	actionTitle    = "请选择操作"
+	actionExtract  = "解压文件"
+	actionCompress = "压缩文件"
+
+	// 「选择方式」屏（SPEC XD-02 / K-VF-01，解压流程）。
 	methodTitle    = "选择压缩包"
 	methodByInput  = "输入路径…"
 	methodByPicker = "用文件管理器选择"
 	methodCancel   = "取消"
 
-	// 输入路径屏（K-VF-02）。
+	// 输入压缩包路径屏（K-VF-02）。
 	inputTitle = "输入压缩包路径"
 	inputLabel = "路径: "
 	inputHint  = "支持 ~ 与相对路径"
 
-	// 路径校验错误。
+	// 路径校验错误（解压）。
 	errPathEmpty       = "路径不能为空"
 	errPathInvalidChar = "路径包含非法字符"
 	errPathNotExist    = "路径不存在"
@@ -40,7 +45,7 @@ const (
 	btnContinue = "继续"
 	btnAgain    = "再解压一个"
 
-	// 目标屏（SPEC XD-04）。
+	// 目标屏（SPEC XD-04，解压）。
 	targetTitle     = "选择解压目标"
 	targetArchive   = "压缩包: "
 	targetLabel     = "目标目录: "
@@ -54,9 +59,11 @@ const (
 	mergeTitle  = "确认"
 	mergePrompt = "目录已存在，将合并"
 
-	// 解压中（SPEC U-05 / XD-06）。
+	// 执行屏（SPEC U-05 / XD-06）。
 	runningTitle         = "正在解压"
+	compressRunningTitle = "正在压缩"
 	runningTarget        = "目标: "
+	compressOutputLabel  = "输出: "
 	runningCountFmt      = "已处理 %d 项"
 	runningCountTotalFmt = "已处理 %d/%d"
 	runningLogTitle      = "日志："
@@ -77,14 +84,84 @@ const (
 	resultCanceledText     = "已取消，已解压文件保留"
 	toolMissingFmt         = "* 缺少 %s，请执行 pkg install %s"
 
-	// 底栏提示（K-VF / K-XD）。
-	hintKeysArrows = "↑↓"
-	hintKeysEnter  = "⏎"
-	hintKeysEsc    = "esc"
-	hintKeysLR     = "←→"
-	hintKeysCtrlC  = "ctrl+c"
-	hintKeysYes    = "y/⏎"
-	hintKeysNo     = "n/esc"
+	// 压缩流程文案。
+	compressSourceTitle  = "选择压缩源（文件或目录）"
+	compressByInput      = "输入路径…（文件或目录）"
+	compressByPicker     = "用文件管理器选择（文件）"
+	compressInputTitle   = "输入压缩源路径"
+	compressInputLabel   = "源路径: "
+	errSourceNotExist    = "源路径不存在"
+	errSourceNotReadable = "源路径不可读"
+	errSourceSymlink     = "不支持符号链接作为压缩源"
+	errSourceNotFile     = "源路径既不是文件也不是目录"
+
+	compressFormatTitle = "选择压缩格式"
+	formatZipLabel      = "zip"
+	format7zLabel       = "7z"
+	formatTarGzLabel    = "tar.gz"
+	formatRarLabel      = "rar"
+	formatZipExt        = ".zip"
+	format7zExt         = ".7z"
+	formatTarGzExt      = ".tar.gz"
+	formatRarExt        = ".rar"
+	// tool7zName / toolTarName / toolRarName 是外部工具名（与 internal/archive 一致）。
+	tool7zName  = "7zz"
+	toolTarName = "tar"
+	toolRarName = "rar"
+	pkg7zName   = "7zip"
+	pkgTarName  = "tar"
+	pkgRarName  = "rar"
+	// rarCreateHint 说明 unRAR 授权限制：只能解压，不能创建 rar。
+	rarCreateHint      = "unrar 只能解压，创建 rar 需要 rar 命令"
+	formatMissingFmt   = "  缺少 %s"
+	formatRarNote      = "（unrar 只能解压）"
+	compressMissingFmt = "缺少 %s，请执行 pkg install %s"
+
+	compressOutputTitle = "选择输出文件"
+	compressSourceLabel = "源: "
+	compressFormatLabel = "格式: "
+	compressOutLabel    = "输出: "
+
+	overwriteTitle     = "确认"
+	overwritePromptFmt = "文件已存在，将覆盖：%s"
+	btnOverwrite       = "覆盖"
+	btnCompressAgain   = "再压缩一个"
+
+	compressSuccessTitle      = "压缩完成"
+	compressErrorTitle        = "压缩失败"
+	compressOutputResultLabel = "输出: "
+	resultSizeFmt             = "大小: %s"
+	resultElapsedFmt          = "耗时: %s"
+	compressInterruptedText   = "已中断，临时文件已清理"
+	unitByte                  = "B"
+	unitKB                    = "KB"
+	unitMB                    = "MB"
+	unitGB                    = "GB"
+	unitFormat                = "%.1f %s"
+)
+
+const (
+	errOutputEmpty        = "输出路径不能为空"
+	errOutputIsDir        = "输出路径是目录，请输入带文件名的完整路径"
+	errOutputExtUnknown   = "输出文件扩展名必须是 .zip/.7z/.tar.gz/.rar 之一"
+	compressByExtFormat   = "按扩展名压缩为 %s"
+	errOutputIsSource     = "输出路径不能与压缩源相同"
+	errOutputInsideSource = "输出路径不能位于要压缩的目录内部"
+	errParentNotExist     = "输出目录不存在"
+	errParentNotDir       = "输出路径的父级不是目录"
+	errParentNotWritable  = "输出目录不可写"
+)
+
+// 底栏提示（K-VF / K-XD）。
+const (
+	hintKeysArrows   = "↑↓"
+	hintKeysEnter    = "⏎"
+	hintKeysEsc      = "esc"
+	hintKeysLR       = "←→"
+	hintKeysCtrlC    = "ctrl+c"
+	hintKeysCtrlCEsc = "ctrl+c/esc"
+	hintKeysYes      = "y/⏎"
+	hintKeysNo       = "n/esc"
 
 	descChoose    = "选择"
 	descConfirm   = "确认"
@@ -97,9 +174,28 @@ const (
 	descContinue  = "继续"
 	descMethod    = "方式屏"
 	descMerge     = "合并"
+	descCompress  = "压缩屏"
+	descOverwrite = "覆盖"
 )
 
 // toolMissingText 生成缺工具提示（AR-05 语义：缺什么、装什么）。
 func toolMissingText(tool, pkg string) string {
 	return fmt.Sprintf(toolMissingFmt, tool, pkg)
+}
+
+// compressUnavailableText 生成压缩格式不可用时的完整提示（含 rar 授权限制说明）。
+func compressUnavailableText(tool, pkg string, rar bool) string {
+	text := fmt.Sprintf(compressMissingFmt, tool, pkg)
+	if rar {
+		text += "；" + rarCreateHint
+	}
+	return text
+}
+
+// failText 是缺工具错误文案（archive.ErrToolMissing.Error 已含 Detail）。
+func failText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

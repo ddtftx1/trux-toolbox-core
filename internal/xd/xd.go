@@ -1,10 +1,14 @@
-// Package xd 实现「解压缩文件」模块（SPEC XD-01..06）。
+// Package xd 实现「解压缩文件」模块：解压（SPEC XD-01..06）与压缩。
 //
-// 流程：选择方式（输入路径 / 文件管理器选择）→ 校验归档格式 → 选择解压目标
-// （默认同目录同名子目录，已存在则确认合并）→ archive.ExtractWithOptions 异步解压
-// （进度/日志/Ctrl+C 中断/zip 超限确认/缺工具提示）→ 结果页（返回 / 再解压一个）。
+// 首屏选择动作（解压文件 / 压缩文件 / 取消）：
+//   - 解压：选择方式（输入路径 / 文件管理器选择）→ 校验归档格式 → 解压目标
+//     （默认同目录同名子目录，已存在则确认合并）→ archive.ExtractWithOptions
+//     异步执行（进度/日志/Ctrl+C/zip 超限确认/缺工具）→ 结果页。
+//   - 压缩：选择源（文件或目录）→ 选择格式（zip/7z/tar.gz/rar，按 LookPath 标记
+//     不可用）→ 输出路径（默认源名 + 扩展名，扩展名校验）→ 目标已存在则确认覆盖
+//     → archive.Compress 异步执行（进度/日志/Ctrl+C/Esc 取消）→ 结果页。
 //
-// 本包只负责界面与状态机，解压引擎复用 internal/archive，压缩包选择复用
+// 本包只负责界面与状态机，解压/压缩引擎复用 internal/archive，文件选择复用
 // internal/files 的选择模式（FM-15）。
 package xd
 
@@ -13,10 +17,13 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/archive"
+	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
 	"github.com/ddtftx1/trux-toolbox-core/internal/files"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
@@ -27,12 +34,45 @@ const (
 	defaultHeight = 24
 )
 
+// taskMode 区分解压/压缩任务（执行屏与结果页复用）。
+type taskMode int
+
+const (
+	// modeExtract 表示解压任务。
+	modeExtract taskMode = iota
+	// modeCompress 表示压缩任务。
+	modeCompress
+)
+
+// pickerPurpose 区分文件选择模式返回后进入哪个流程。
+type pickerPurpose int
+
+const (
+	// pickerForArchive 选择压缩包（解压流程）。
+	pickerForArchive pickerPurpose = iota
+	// pickerForSource 选择压缩源（压缩流程）。
+	pickerForSource
+)
+
+// compressFormat 是一个压缩格式选项。
+type compressFormat struct {
+	format    archive.Format
+	label     string
+	ext       string
+	tool      string
+	pkg       string
+	rar       bool
+	available bool
+}
+
 // screen 标识解压缩模块的内部屏幕。
 type screen int
 
 const (
-	// screenMethod 是「选择方式」屏（输入路径 / 用文件管理器选择 / 取消）。
-	screenMethod screen = iota
+	// screenAction 是首屏动作选择（解压文件 / 压缩文件 / 取消）。
+	screenAction screen = iota
+	// screenMethod 是解压「选择方式」屏（输入路径 / 用文件管理器选择 / 取消）。
+	screenMethod
 	// screenInput 是手打压缩包路径屏。
 	screenInput
 	// screenPicker 是文件管理器选择模式屏（FM-15）。
@@ -43,25 +83,35 @@ const (
 	screenTarget
 	// screenConfirmMerge 是目标已存在时的合并确认屏。
 	screenConfirmMerge
-	// screenRunning 是解压执行屏（U-05）。
+	// screenRunning 是解压/压缩执行屏（U-05）。
 	screenRunning
 	// screenConfirmZipBomb 是 zip 超过 4GB 安全阈值后的二次确认屏。
 	screenConfirmZipBomb
 	// screenResult 是完成/错误页。
 	screenResult
+	// screenCompressSource 是压缩源选择屏。
+	screenCompressSource
+	// screenCompressInput 是手打压缩源路径屏。
+	screenCompressInput
+	// screenCompressFormat 是压缩格式选择屏。
+	screenCompressFormat
+	// screenCompressOutput 是压缩输出路径输入屏。
+	screenCompressOutput
+	// screenConfirmOverwrite 是输出文件已存在时的覆盖确认屏。
+	screenConfirmOverwrite
 )
 
 // resultStatus 是结果页的语义状态。
 type resultStatus int
 
 const (
-	// resultSuccess 表示解压成功。
+	// resultSuccess 表示任务成功。
 	resultSuccess resultStatus = iota
-	// resultInterrupted 表示用户 Ctrl+C 中断（已解压文件保留）。
+	// resultInterrupted 表示用户中断（已解压文件保留 / 临时文件已清理）。
 	resultInterrupted
 	// resultCanceled 表示用户取消（如拒绝 zip 超限解压）。
 	resultCanceled
-	// resultError 表示解压失败。
+	// resultError 表示任务失败。
 	resultError
 )
 
@@ -72,13 +122,15 @@ type resultState struct {
 	entries int
 	total   int
 	errText string
+	size    int64
+	elapsed time.Duration
 }
 
 // Options 是解压缩文件模块的依赖。
 type Options struct {
 	// HomeDir 用于路径展开与文件选择器起始目录。
 	HomeDir string
-	// LookPath 是外部工具查找；可为 nil。
+	// LookPath 是外部工具查找；可为 nil（默认 executil.LookPath）。
 	LookPath func(string) (string, error)
 	// PickerOptions 复用文件管理器选择模式（SPEC FM-15）。
 	PickerOptions files.Options
@@ -91,7 +143,10 @@ type Model struct {
 	height int
 	screen screen
 
-	// 选择方式屏。
+	// 首屏动作选择。
+	actionCursor int
+
+	// 解压「选择方式」屏。
 	methodCursor int
 
 	// 输入压缩包路径屏。
@@ -101,6 +156,8 @@ type Model struct {
 	// 已选中的压缩包与文件管理器选择模式。
 	archivePath      string
 	picker           *files.Model
+	pickerPurpose    pickerPurpose
+	pickerReturn     screen
 	unsupportedFocus int
 
 	// 解压目标屏。
@@ -108,14 +165,28 @@ type Model struct {
 	targetErr     string
 	pendingTarget string
 
-	// 合并 / zip 超限确认的按钮焦点：0=确认，1=取消。
+	// 合并 / zip 超限 / 覆盖确认的按钮焦点：0=确认，1=取消。
 	confirmFocus int
 
-	// 解压执行状态。
+	// 压缩流程。
+	compressSourceCursor int
+	compressSourceInput  ui.Input
+	compressSourceErr    string
+	compressSource       string
+	compressFormats      []compressFormat
+	compressFormatIdx    int
+	compressOnlyZip      bool
+	compressNotice       string
+	compressOutput       ui.Input
+	compressOutputErr    string
+	compressPendingPath  string
+
+	// 任务执行状态（解压/压缩共用）。
 	runID              int
 	cancel             context.CancelFunc
 	events             chan tea.Msg
 	targetPath         string
+	runningMode        taskMode
 	runningDone        int
 	runningTotal       int
 	logs               []string
@@ -125,6 +196,7 @@ type Model struct {
 	// 结果页。
 	result      resultState
 	resultFocus int
+	resultMode  taskMode
 }
 
 // 编译期断言：*Model 必须满足根模型的 ui.Module 契约（C-01）。
@@ -136,7 +208,7 @@ func New(opts Options) *Model {
 		opts:   opts,
 		width:  defaultWidth,
 		height: defaultHeight,
-		screen: screenMethod,
+		screen: screenAction,
 		input:  ui.NewInput(),
 	}
 }
@@ -144,7 +216,7 @@ func New(opts Options) *Model {
 // Init 不启动后台任务。
 func (m *Model) Init() tea.Cmd { return nil }
 
-// Update 处理尺寸、文件选择结果、解压事件与按键。
+// Update 处理尺寸、文件选择结果、任务事件与按键。
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -166,11 +238,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.screen != screenPicker {
 			return m, nil
 		}
+		if m.pickerPurpose == pickerForSource {
+			return m, m.selectCompressSource(msg.Path)
+		}
 		return m, m.selectArchive(msg.Path)
 	case files.SelectCanceledMsg:
 		if m.screen == screenPicker {
 			m.picker = nil
-			m.screen = screenMethod
+			m.screen = m.pickerReturn
 		}
 		return m, nil
 	case progressMsg:
@@ -194,6 +269,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.handleDone(msg)
+		return m, nil
+	case compressDoneMsg:
+		if msg.runID != m.runID {
+			return m, nil
+		}
+		m.handleCompressDone(msg)
 		return m, nil
 	case tea.KeyMsg:
 		if m.screen == screenPicker && m.picker != nil {
@@ -220,6 +301,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // handleKey 按当前屏幕分发按键（K-VF / K-XD）。
 func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	switch m.screen {
+	case screenAction:
+		return m.handleActionKey(msg)
 	case screenMethod:
 		return m.handleMethodKey(msg)
 	case screenInput:
@@ -236,12 +319,48 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		return m.handleZipBombKey(msg)
 	case screenResult:
 		return m.handleResultKey(msg)
+	case screenCompressSource:
+		return m.handleCompressSourceKey(msg)
+	case screenCompressInput:
+		return m.handleCompressInputKey(msg)
+	case screenCompressFormat:
+		return m.handleCompressFormatKey(msg)
+	case screenCompressOutput:
+		return m.handleCompressOutputKey(msg)
+	case screenConfirmOverwrite:
+		return m.handleOverwriteKey(msg)
 	default:
 		return nil
 	}
 }
 
-// handleMethodKey 处理「选择方式」屏：↑↓ 选项，Enter 确认，Esc 返回主菜单。
+// handleActionKey 处理首屏动作选择：解压文件 / 压缩文件 / 取消。
+func (m *Model) handleActionKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "up":
+		if m.actionCursor > 0 {
+			m.actionCursor--
+		}
+	case "down":
+		if m.actionCursor < 2 {
+			m.actionCursor++
+		}
+	case "enter":
+		switch m.actionCursor {
+		case 0:
+			m.resetToMethod()
+		case 1:
+			m.resetToCompressSource()
+		case 2:
+			return ui.BackToMenu()
+		}
+	case "esc":
+		return ui.BackToMenu()
+	}
+	return nil
+}
+
+// handleMethodKey 处理解压「选择方式」屏：↑↓ 选项，Enter 确认，Esc 返回主菜单。
 func (m *Model) handleMethodKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.String() {
 	case "up":
@@ -259,7 +378,7 @@ func (m *Model) handleMethodKey(msg tea.KeyMsg) tea.Cmd {
 			m.inputErr = ""
 			m.screen = screenInput
 		case 1:
-			return m.startPicker()
+			return m.startPicker(pickerForArchive, screenMethod)
 		case 2:
 			return ui.BackToMenu()
 		}
@@ -313,8 +432,8 @@ func (m *Model) submitArchiveInput() tea.Cmd {
 	return nil
 }
 
-// startPicker 进入文件管理器选择模式，起始目录为 PickerOptions.StartDir 或主目录。
-func (m *Model) startPicker() tea.Cmd {
+// startPicker 进入文件管理器选择模式；cancelScreen 是选择模式取消后回到的屏幕。
+func (m *Model) startPicker(purpose pickerPurpose, cancelScreen screen) tea.Cmd {
 	opts := m.opts.PickerOptions
 	opts.SelectMode = true
 	if opts.StartDir == "" {
@@ -325,7 +444,8 @@ func (m *Model) startPicker() tea.Cmd {
 	if next, ok := updated.(*files.Model); ok {
 		m.picker = next
 	}
-	m.archivePath = ""
+	m.pickerPurpose = purpose
+	m.pickerReturn = cancelScreen
 	m.screen = screenPicker
 	return cmd
 }
@@ -359,7 +479,7 @@ func (m *Model) handleUnsupportedKey(msg tea.KeyMsg) tea.Cmd {
 		m.unsupportedFocus = 1 - m.unsupportedFocus
 	case "enter":
 		if m.unsupportedFocus == 0 {
-			return m.startPicker()
+			return m.startPicker(pickerForArchive, screenMethod)
 		}
 		m.screen = screenMethod
 	case "esc":
@@ -433,9 +553,11 @@ func (m *Model) handleMergeKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-// handleRunningKey 处理执行屏：只响应 Ctrl+C 中断（U-05）。
+// handleRunningKey 处理执行屏：解压只响应 Ctrl+C；压缩响应 Ctrl+C/ Esc（U-05）。
 func (m *Model) handleRunningKey(msg tea.KeyMsg) tea.Cmd {
-	if msg.String() == "ctrl+c" && m.cancel != nil {
+	key := msg.String()
+	interrupt := key == "ctrl+c" || (m.runningMode == modeCompress && key == "esc")
+	if interrupt && m.cancel != nil {
 		m.cancel()
 	}
 	return nil
@@ -461,23 +583,36 @@ func (m *Model) handleZipBombKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-// handleResultKey 处理结果页：返回主菜单 / 再解压一个；Esc 回方式屏。
+// handleResultKey 处理结果页：返回主菜单 / 再解压一个 / 再压缩一个；Esc 回对应流程首屏。
 func (m *Model) handleResultKey(msg tea.KeyMsg) tea.Cmd {
+	twoButtons := m.resultMode == modeExtract ||
+		(m.resultMode == modeCompress && m.result.status == resultSuccess)
 	switch msg.String() {
 	case "left", "right":
-		m.resultFocus = 1 - m.resultFocus
+		if twoButtons {
+			m.resultFocus = 1 - m.resultFocus
+		}
 	case "enter":
 		if m.resultFocus == 0 {
 			return ui.BackToMenu()
 		}
-		m.resetToMethod()
+		m.resetAfterResult()
 	case "esc":
-		m.resetToMethod()
+		m.resetAfterResult()
 	}
 	return nil
 }
 
-// resetToMethod 回到方式屏并清空一次性的选择/结果状态（「再解压一个」）。
+// resetAfterResult 按任务类型回到「再解压一个」/「再压缩一个」的入口屏。
+func (m *Model) resetAfterResult() {
+	if m.resultMode == modeCompress {
+		m.resetToCompressSource()
+		return
+	}
+	m.resetToMethod()
+}
+
+// resetToMethod 回到解压「选择方式」屏并清空一次性的选择/结果状态。
 func (m *Model) resetToMethod() {
 	m.screen = screenMethod
 	m.methodCursor = 0
@@ -494,7 +629,318 @@ func (m *Model) resetToMethod() {
 	m.resultFocus = 0
 }
 
-// appendLog 追加一行解压日志，只保留最近 logCapacity 行。
+// resetToCompressSource 回到压缩源选择屏并清空压缩流程状态（「再压缩一个」）。
+func (m *Model) resetToCompressSource() {
+	m.screen = screenCompressSource
+	m.compressSourceCursor = 0
+	m.compressSource = ""
+	m.compressSourceInput = ui.NewInput()
+	m.compressSourceErr = ""
+	m.compressFormats = nil
+	m.compressFormatIdx = 0
+	m.compressNotice = ""
+	m.compressOutput = ui.NewInput()
+	m.compressOutputErr = ""
+	m.compressPendingPath = ""
+	m.result = resultState{}
+	m.logs = nil
+	m.confirmFocus = 0
+	m.resultFocus = 0
+}
+
+// handleCompressSourceKey 处理压缩源选择屏：输入路径 / 文件管理器选择 / 取消。
+func (m *Model) handleCompressSourceKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "up":
+		if m.compressSourceCursor > 0 {
+			m.compressSourceCursor--
+		}
+	case "down":
+		if m.compressSourceCursor < 2 {
+			m.compressSourceCursor++
+		}
+	case "enter":
+		switch m.compressSourceCursor {
+		case 0:
+			m.compressSourceInput = ui.NewInput()
+			m.compressSourceErr = ""
+			m.screen = screenCompressInput
+		case 1:
+			return m.startPicker(pickerForSource, screenCompressSource)
+		case 2:
+			return ui.BackToMenu()
+		}
+	case "esc":
+		m.screen = screenAction
+	}
+	return nil
+}
+
+// handleCompressInputKey 处理手打压缩源路径：Enter 提交，Esc 回压缩源屏。
+func (m *Model) handleCompressInputKey(msg tea.KeyMsg) tea.Cmd {
+	if msg.String() == "esc" {
+		m.screen = screenCompressSource
+		m.compressSourceErr = ""
+		return nil
+	}
+	switch m.compressSourceInput.Update(msg) {
+	case ui.InputSubmitted:
+		return m.submitCompressSource()
+	case ui.InputCanceled:
+		m.screen = screenCompressSource
+		m.compressSourceErr = ""
+	}
+	return nil
+}
+
+// submitCompressSource 校验压缩源（文件或目录、存在、可读）后进入格式屏。
+func (m *Model) submitCompressSource() tea.Cmd {
+	path, errText := m.resolveCompressSource(m.compressSourceInput.Value())
+	if errText != "" {
+		m.compressSourceErr = errText
+		return nil
+	}
+	if bad := validateCompressSource(path); bad != "" {
+		m.compressSourceErr = bad
+		return nil
+	}
+	m.compressSource = path
+	m.compressSourceErr = ""
+	m.enterCompressFormat()
+	return nil
+}
+
+// selectCompressSource 处理选择模式返回的压缩源；非法路径回到输入屏并红字提示。
+func (m *Model) selectCompressSource(path string) tea.Cmd {
+	m.picker = nil
+	if bad := validateCompressSource(path); bad != "" {
+		m.compressSourceInput = ui.NewInput()
+		m.compressSourceInput.SetValue(path)
+		m.compressSourceErr = bad
+		m.screen = screenCompressInput
+		return nil
+	}
+	m.compressSource = path
+	m.compressSourceErr = ""
+	m.enterCompressFormat()
+	return nil
+}
+
+// enterCompressFormat 进入格式屏并按 LookPath 探测外部工具可用性。
+func (m *Model) enterCompressFormat() {
+	m.compressFormats = m.buildCompressFormats()
+	// XC-02：只有 zip 可用时不显示格式选择屏，直接进入输出路径。
+	m.compressOnlyZip = len(m.availableCompressFormats()) == 1 && m.compressFormats[0].format == archive.Zip
+	if m.compressOnlyZip {
+		m.compressFormatIdx = 0
+		m.enterCompressOutput()
+		return
+	}
+	if m.compressFormatIdx < 0 || m.compressFormatIdx >= len(m.compressFormats) {
+		m.compressFormatIdx = 0
+	}
+	if !m.compressFormats[m.compressFormatIdx].available {
+		m.compressFormatIdx = m.nextAvailableCompressFormat(m.compressFormatIdx, 1)
+	}
+	m.compressNotice = ""
+	m.screen = screenCompressFormat
+}
+
+// availableCompressFormats 返回当前可用的格式（保持原顺序）。
+func (m *Model) availableCompressFormats() []compressFormat {
+	result := make([]compressFormat, 0, len(m.compressFormats))
+	for _, format := range m.compressFormats {
+		if format.available {
+			result = append(result, format)
+		}
+	}
+	return result
+}
+
+// nextAvailableCompressFormat 从 start 起按 delta 方向寻找可用格式；找不到返回原下标。
+func (m *Model) nextAvailableCompressFormat(start, delta int) int {
+	for index := start + delta; index >= 0 && index < len(m.compressFormats); index += delta {
+		if m.compressFormats[index].available {
+			return index
+		}
+	}
+	return start
+}
+
+// buildCompressFormats 返回四个压缩格式；zip 恒可用，其余按 LookPath 探测工具。
+func (m *Model) buildCompressFormats() []compressFormat {
+	formats := []compressFormat{
+		{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true},
+		{format: archive.SevenZ, label: format7zLabel, ext: format7zExt, tool: tool7zName, pkg: pkg7zName},
+		{format: archive.TarGz, label: formatTarGzLabel, ext: formatTarGzExt, tool: toolTarName, pkg: pkgTarName},
+		{format: archive.Rar, label: formatRarLabel, ext: formatRarExt, tool: toolRarName, pkg: pkgRarName, rar: true},
+	}
+	lookPath := m.opts.LookPath
+	if lookPath == nil {
+		lookPath = executil.LookPath
+	}
+	for index := range formats {
+		if formats[index].tool == "" {
+			continue
+		}
+		_, err := lookPath(formats[index].tool)
+		formats[index].available = err == nil
+	}
+	return formats
+}
+
+// currentCompressFormat 返回当前选中的格式；越界时回退到 zip（防御）。
+func (m *Model) currentCompressFormat() compressFormat {
+	if m.compressFormatIdx >= 0 && m.compressFormatIdx < len(m.compressFormats) {
+		return m.compressFormats[m.compressFormatIdx]
+	}
+	return compressFormat{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true}
+}
+
+// compressFormatFor 返回指定归档格式的选项；找不到时回退 zip。
+func (m *Model) compressFormatFor(target archive.Format) compressFormat {
+	for _, format := range m.compressFormats {
+		if format.format == target {
+			return format
+		}
+	}
+	return compressFormat{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true}
+}
+
+// handleCompressFormatKey 处理格式选择：不可用项 Enter 只提示不执行。
+func (m *Model) handleCompressFormatKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "up":
+		m.compressFormatIdx = m.nextAvailableCompressFormat(m.compressFormatIdx, -1)
+		m.compressNotice = ""
+	case "down":
+		m.compressFormatIdx = m.nextAvailableCompressFormat(m.compressFormatIdx, 1)
+		m.compressNotice = ""
+	case "enter":
+		if len(m.compressFormats) == 0 {
+			return nil
+		}
+		selected := m.compressFormats[m.compressFormatIdx]
+		if !selected.available {
+			m.compressNotice = compressUnavailableText(selected.tool, selected.pkg, selected.rar)
+			return nil
+		}
+		m.compressNotice = ""
+		m.enterCompressOutput()
+	case "esc":
+		m.screen = screenCompressSource
+	}
+	return nil
+}
+
+// enterCompressOutput 进入输出路径屏并预填默认输出名（源名 + 格式扩展名）。
+func (m *Model) enterCompressOutput() {
+	format := m.currentCompressFormat()
+	m.compressOutput = ui.NewInput()
+	m.compressOutput.SetValue(defaultCompressOutput(m.compressSource, format))
+	m.compressOutputErr = ""
+	m.screen = screenCompressOutput
+}
+
+// handleCompressOutputKey 处理输出路径输入：Enter 校验/提交，Esc 回格式屏。
+func (m *Model) handleCompressOutputKey(msg tea.KeyMsg) tea.Cmd {
+	if msg.String() == "esc" {
+		if m.compressOnlyZip {
+			m.screen = screenCompressSource
+		} else {
+			m.screen = screenCompressFormat
+		}
+		m.compressOutputErr = ""
+		return nil
+	}
+	switch m.compressOutput.Update(msg) {
+	case ui.InputSubmitted:
+		return m.submitCompressOutput()
+	case ui.InputCanceled:
+		if m.compressOnlyZip {
+			m.screen = screenCompressSource
+		} else {
+			m.screen = screenCompressFormat
+		}
+		m.compressOutputErr = ""
+	}
+	return nil
+}
+
+// submitCompressOutput 校验输出路径（扩展名/父目录/覆盖）后开始压缩或进入覆盖确认。
+func (m *Model) submitCompressOutput() tea.Cmd {
+	format := m.currentCompressFormat()
+	path, notice, errText := m.resolveCompressOutput(m.compressOutput.Value(), format)
+	if errText != "" {
+		m.compressOutputErr = errText
+		return nil
+	}
+	m.compressNotice = notice
+	if path == m.compressSource {
+		m.compressOutputErr = errOutputIsSource
+		return nil
+	}
+	if info, statErr := os.Stat(m.compressSource); statErr == nil && info.IsDir() {
+		if isWithinDir(m.compressSource, path) {
+			m.compressOutputErr = errOutputInsideSource
+			return nil
+		}
+	}
+	parent := filepath.Dir(path)
+	parentInfo, parentErr := os.Stat(parent)
+	switch {
+	case parentErr != nil:
+		m.compressOutputErr = errParentNotExist
+		return nil
+	case !parentInfo.IsDir():
+		m.compressOutputErr = errParentNotDir
+		return nil
+	case !dirWritable(parent):
+		m.compressOutputErr = errParentNotWritable
+		return nil
+	}
+	info, statErr := os.Stat(path)
+	switch {
+	case statErr == nil && info.IsDir():
+		m.compressOutputErr = errOutputIsDir
+		return nil
+	case statErr == nil:
+		// 目标已存在：二次确认覆盖（默认焦点取消）。
+		m.compressOutputErr = ""
+		m.compressPendingPath = path
+		m.confirmFocus = 1
+		m.screen = screenConfirmOverwrite
+		return nil
+	case !errors.Is(statErr, fs.ErrNotExist):
+		m.compressOutputErr = errPathStat
+		return nil
+	default:
+		m.compressOutputErr = ""
+		return m.startCompress(path)
+	}
+}
+
+// handleOverwriteKey 处理覆盖确认：y/Enter(焦点覆盖) 覆盖，n/Esc 回输出屏。
+func (m *Model) handleOverwriteKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "left", "right":
+		m.confirmFocus = 1 - m.confirmFocus
+	case "y":
+		return m.startCompress(m.compressPendingPath)
+	case "n", "esc":
+		m.screen = screenCompressOutput
+		m.confirmFocus = 0
+	case "enter":
+		if m.confirmFocus == 0 {
+			return m.startCompress(m.compressPendingPath)
+		}
+		m.screen = screenCompressOutput
+		m.confirmFocus = 0
+	}
+	return nil
+}
+
+// appendLog 追加一行任务日志，只保留最近 logCapacity 行。
 func (m *Model) appendLog(line string) {
 	if line == "" {
 		return
@@ -505,7 +951,7 @@ func (m *Model) appendLog(line string) {
 	}
 }
 
-// Close 释放模块资源：取消进行中的解压并关闭选择模式里的预览服务器等。
+// Close 释放模块资源：取消进行中的任务并关闭选择模式里的预览服务器等。
 func (m *Model) Close() {
 	if m.cancel != nil {
 		m.cancel()

@@ -4,9 +4,12 @@ package xd
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ddtftx1/trux-toolbox-core/internal/archive"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
 
@@ -33,7 +36,11 @@ func screenStates(t *testing.T) map[string]*Model {
 	t.Helper()
 	states := map[string]*Model{}
 
-	states["method"] = newTestModel(t, 40, 12)
+	states["action"] = newTestModel(t, 40, 12)
+
+	method := newTestModel(t, 40, 12)
+	method.screen = screenMethod
+	states["method"] = method
 
 	input := newTestModel(t, 40, 12)
 	input.screen = screenInput
@@ -117,6 +124,68 @@ func screenStates(t *testing.T) map[string]*Model {
 		errText: resultCanceledText,
 	}
 	states["result-canceled"] = canceledModel
+
+	// 压缩流程各屏。
+	compressSource := newTestModel(t, 40, 12)
+	compressSource.screen = screenCompressSource
+	states["compress-source"] = compressSource
+
+	compressInput := newTestModel(t, 40, 12)
+	compressInput.screen = screenCompressInput
+	compressInput.compressSourceInput.SetValue("/tmp/一个很长的文件或目录名称-dddddddddddddd")
+	compressInput.compressSourceErr = errSourceSymlink
+	states["compress-input"] = compressInput
+
+	formatModel := newTestModel(t, 40, 12)
+	formatModel.opts.LookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	formatModel.compressSource = "/tmp/src"
+	formatModel.enterCompressFormat()
+	formatModel.compressNotice = compressUnavailableText(toolTarName, pkgTarName, false)
+	states["compress-format"] = formatModel
+
+	compressOutput := newTestModel(t, 40, 12)
+	compressOutput.screen = screenCompressOutput
+	compressOutput.compressSource = "/tmp/一个很长的源名称-eeeeeeeeeeeeeeee"
+	compressOutput.compressFormats = []compressFormat{{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true}}
+	compressOutput.compressOutput = ui.NewInput()
+	compressOutput.compressOutput.SetValue("/tmp/一个很长的输出名称-ffffffffffffffff")
+	compressOutput.compressOutputErr = errOutputExtUnknown
+	states["compress-output"] = compressOutput
+
+	overwrite := newTestModel(t, 40, 12)
+	overwrite.screen = screenConfirmOverwrite
+	overwrite.compressPendingPath = "/tmp/一个很长的输出名称-gggggggggggggggg.zip"
+	states["compress-overwrite"] = overwrite
+
+	runningCompress := newTestModel(t, 40, 12)
+	runningCompress.screen = screenRunning
+	runningCompress.runningMode = modeCompress
+	runningCompress.targetPath = "/tmp/out\x1b[2Jtarget.zip"
+	runningCompress.runningDone = 3
+	runningCompress.runningTotal = 7
+	runningCompress.logs = []string{"压缩 a.txt", "注入\x1b[2J日志"}
+	states["compress-running"] = runningCompress
+
+	compressSuccess := newTestModel(t, 40, 12)
+	compressSuccess.screen = screenResult
+	compressSuccess.resultMode = modeCompress
+	compressSuccess.result = resultState{
+		status:  resultSuccess,
+		target:  "/tmp/一个很长的输出名称-hhhhhhhhhhhhhhhh.zip",
+		size:    12 * 1024 * 1024,
+		elapsed: 3 * time.Second,
+	}
+	states["compress-success"] = compressSuccess
+
+	compressError := newTestModel(t, 40, 12)
+	compressError.screen = screenResult
+	compressError.resultMode = modeCompress
+	compressError.result = resultState{
+		status:  resultError,
+		target:  "/tmp/out.zip",
+		errText: toolMissingText(toolRarName, pkgRarName) + "；" + rarCreateHint,
+	}
+	states["compress-error"] = compressError
 
 	return states
 }
@@ -205,6 +274,7 @@ func TestHintsForEveryScreen(t *testing.T) {
 	}
 	// 选择模式复用文件管理器提示。
 	pickerModel := newTestModel(t, 80, 24)
+	pickerModel = enterExtractMethod(t, pickerModel)
 	pickerModel, _ = update(t, pickerModel, keyDown())
 	pickerModel, _ = update(t, pickerModel, keyEnter())
 	if len(pickerModel.Hints()) == 0 {
@@ -218,6 +288,7 @@ func TestHintsForEveryScreen(t *testing.T) {
 // TestMethodScreenShowsInputHint 验证输入屏显示占位/提示文案。
 func TestMethodScreenShowsInputHint(t *testing.T) {
 	model := newTestModel(t, 40, 12)
+	model = enterExtractMethod(t, model)
 	model, _ = update(t, model, keyEnter())
 	view := model.View()
 	if !strings.Contains(view, inputHint) {

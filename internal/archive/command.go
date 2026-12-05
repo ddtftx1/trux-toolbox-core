@@ -26,6 +26,8 @@ const (
 	pkgUnrar  = "unrar"
 	toolTar   = "tar"
 	pkgTar    = "tar"
+	toolRar   = "rar"
+	pkgRar    = "rar"
 
 	// maxLogLineBytes 是单行日志缓冲上限，超出直接截断成一行输出，防止输出撑爆内存。
 	maxLogLineBytes = 64 * 1024

@@ -16,25 +16,38 @@ import (
 // TestMethodScreenFlow 验证方式屏：Esc 返回主菜单、Enter 进入输入屏、
 // 文件管理器选择项进入选择模式、取消项返回主菜单（K-VF-01）。
 func TestMethodScreenFlow(t *testing.T) {
+	// 首屏动作选择：解压文件 / 压缩文件 / 取消。
 	m := newTestModel(t, 40, 10)
-	if m.screen != screenMethod {
-		t.Fatalf("初始屏幕 = %v，期望方式屏", m.screen)
+	if m.screen != screenAction {
+		t.Fatalf("初始屏幕 = %v，期望动作选择屏", m.screen)
 	}
 	if lines := strings.Split(m.View(), "\n"); len(lines) != 10 {
-		t.Fatalf("方式屏行数 = %d，期望 10", len(lines))
+		t.Fatalf("动作屏行数 = %d，期望 10", len(lines))
+	}
+	actionView := m.View()
+	for _, want := range []string{actionExtract, actionCompress} {
+		if !strings.Contains(actionView, want) {
+			t.Fatalf("动作屏缺少 %q：\n%s", want, actionView)
+		}
 	}
 
 	// Esc → 返回主菜单。
 	_, cmd := update(t, m, keyEsc())
 	if cmd == nil {
-		t.Fatal("方式屏 Esc 应返回命令")
+		t.Fatal("动作屏 Esc 应返回命令")
 	}
 	if _, ok := cmd().(ui.BackToMenuMsg); !ok {
-		t.Fatalf("方式屏 Esc 命令 = %T，期望 ui.BackToMenuMsg", cmd())
+		t.Fatalf("动作屏 Esc 命令 = %T，期望 ui.BackToMenuMsg", cmd())
+	}
+
+	// Enter（默认第一项「解压文件」）→ 解压方式屏。
+	next, _ := update(t, m, keyEnter())
+	if next.screen != screenMethod {
+		t.Fatalf("进入解压后 screen = %v，期望方式屏", next.screen)
 	}
 
 	// Enter（默认第一项）→ 输入路径屏。
-	next, _ := update(t, m, keyEnter())
+	next, _ = update(t, next, keyEnter())
 	if next.screen != screenInput {
 		t.Fatalf("Enter 第一项后 screen = %v，期望输入屏", next.screen)
 	}
@@ -58,6 +71,7 @@ func TestMethodScreenFlow(t *testing.T) {
 
 	// ↓↓ 到「取消」→ 返回主菜单。
 	m = newTestModel(t, 40, 10)
+	m = enterExtractMethod(t, m)
 	m, _ = update(t, m, keyDown())
 	m, _ = update(t, m, keyDown())
 	_, cmd = update(t, m, keyEnter())
@@ -276,6 +290,7 @@ func TestPickerSelectionAndTildeExpansion(t *testing.T) {
 	m := New(Options{HomeDir: home, PickerOptions: files.Options{StartDir: home}})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 	model := next.(*Model)
+	model = enterExtractMethod(t, model)
 	// 方式屏选「用文件管理器选择」。
 	model, _ = update(t, model, keyDown())
 	model, _ = update(t, model, keyEnter())

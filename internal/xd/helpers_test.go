@@ -12,7 +12,12 @@ import (
 // newTestModel 构造宽高已初始化的测试模型。
 func newTestModel(t *testing.T, width, height int) *Model {
 	t.Helper()
-	m := New(Options{HomeDir: t.TempDir()})
+	m := New(Options{
+		HomeDir: t.TempDir(),
+		// 默认全部工具可用，测试不依赖 CI 是否安装 7zz/rar；需要不可用场景的
+		// 用例会显式覆盖 LookPath。
+		LookPath: func(string) (string, error) { return "/usr/bin/tool", nil },
+	})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return next.(*Model)
 }
@@ -53,11 +58,25 @@ func typeText(t *testing.T, m *Model, text string) *Model {
 // enterInputScreen 从方式屏进入「输入路径」屏。
 func enterInputScreen(t *testing.T, m *Model) *Model {
 	t.Helper()
+	m = enterExtractMethod(t, m)
 	next, _ := update(t, m, keyEnter())
 	if next.screen != screenInput {
 		t.Fatalf("进入输入屏失败，screen=%v", next.screen)
 	}
 	return next
+}
+
+// enterExtractMethod 从首屏动作选择进入解压「选择方式」屏。
+func enterExtractMethod(t *testing.T, m *Model) *Model {
+	t.Helper()
+	if m.screen == screenAction {
+		next, _ := update(t, m, keyEnter())
+		m = next
+	}
+	if m.screen != screenMethod {
+		t.Fatalf("进入解压方式屏失败，screen=%v", m.screen)
+	}
+	return m
 }
 
 // submitArchivePath 在输入屏输入 path 并提交，返回更新后的模型。

@@ -32,6 +32,7 @@
 | 2026-12-05 | PK-22 | 新增：附加包不是独立工具（禁 `$PREFIX/bin` 装命令、禁 deb 放其它路径、禁独立启动模式）| 用户指出附加包必须依附主包、只能从主包启动 | 所有附加包 deb |
 | 2026-12-05 | manifest.summary / PN-01 | manifest 新增可选 `summary`；PN-01 改为每项两行（display+状态+来源 / summary 灰显）| 用户要求管理页显示用途简述，同时防窄屏溢出 | 管理屏、所有 manifest |
 | 2026-12-05 | 命名定案 | `name=filemanager-ext`、仓库/deb=`trux-toolbox-plugin-filemanager-ext`、`display=文件扩展` | 包名要短好记，仓库名可详细 | 附加包仓库 |
+| 2026-12-05 | XD-01 / 16.1 XC | 「解压缩文件」澄清为模块名，首屏三选一（解压/压缩/取消）；新增 16.1 压缩流程 XC-01~10 | 用户指出原需求是「压缩文件」，之前只做了解压 | XD 模块、K-XD/K-XC |
 
 ---
 

@@ -13,6 +13,7 @@
 | [CHG-003](CHG-003-main-menu-groups.md) | 主菜单两级分栏目 + 校验/解压入口 + 视觉改善 | **已实施**（真机实测通过）|
 | [CHG-004](CHG-004-plugin-roadmap.md) | 附加包路线图 | **⚠️ 部分作废**（命名方向被否决，见 CHG-005）|
 | [CHG-005](CHG-005-filemanager-ext-architecture.md) | 文件管理器扩展（附加包架构改造） | **已拍板** |
+| [CHG-006](CHG-006-xd-compress.md) | 「解压缩文件」补上压缩能力 | **已拍板** |
 
 ## 用户拍板记录
 
