@@ -504,3 +504,42 @@ esac
 		t.Fatalf("附加包未收到预期 context：error=%q", resp.Error)
 	}
 }
+
+// TestInvokeFusionData 端到端覆盖融合调用：context.action 到达包，data 随结果行返回（PK-23）。
+func TestInvokeFusionData(t *testing.T) {
+	root := t.TempDir()
+	pkg := writeTestPack(t, root, "hash-pack", `read -r req
+case "$req" in
+  *'"source":"vf"'*'"action":"hash"'*)
+    printf '{"schema":1,"ok":true,"exit":0,"data":{"algo":"MD5","value":"d41d8cd98f00b204e9800998ecf8427e"}}\n'
+    ;;
+  *)
+    printf '{"schema":1,"ok":false,"exit":2,"error":"missing fusion context"}\n'
+    ;;
+esac
+`, 30)
+
+	req := Request{
+		Schema: schemaVersion,
+		Op:     opInvoke,
+		Cwd:    root,
+		Context: &InvokeContext{
+			Source:   InvokeSourceVF,
+			Action:   "hash",
+			Selected: []string{"/sdcard/a.bin"},
+		},
+	}
+	resp, stderrTail, err := Invoke(context.Background(), pkg, req)
+	if err != nil {
+		t.Fatalf("Invoke 失败：%v（stderr：%s）", err, stderrTail)
+	}
+	if !resp.OK {
+		t.Fatalf("附加包未收到预期融合 context：error=%q", resp.Error)
+	}
+	if resp.Data["algo"] != "MD5" {
+		t.Errorf("Data[algo] = %q，期望 MD5（data=%v）", resp.Data["algo"], resp.Data)
+	}
+	if len(resp.Data["value"]) != 32 {
+		t.Errorf("Data[value] = %q，期望 32 位 MD5", resp.Data["value"])
+	}
+}

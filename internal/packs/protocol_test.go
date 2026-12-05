@@ -345,3 +345,100 @@ func TestParseResultLongLine(t *testing.T) {
 		t.Errorf("Response = %+v，期望 ok/schema=1", resp)
 	}
 }
+
+// TestResponseData 覆盖融合调用结果的可选 data 字段（PK-23）。
+func TestResponseData(t *testing.T) {
+	t.Run("解析 hash 的 data", func(t *testing.T) {
+		resp, err := ParseResult(`{"schema":1,"ok":true,"exit":0,"data":{"algo":"MD5","value":"d41d8cd98f00b204e9800998ecf8427e"}}`)
+		if err != nil {
+			t.Fatalf("解析带 data 的结果行失败：%v", err)
+		}
+		if !resp.OK {
+			t.Errorf("Response.OK = false")
+		}
+		want := map[string]string{"algo": "MD5", "value": "d41d8cd98f00b204e9800998ecf8427e"}
+		if !reflect.DeepEqual(resp.Data, want) {
+			t.Errorf("Data = %v，期望 %v", resp.Data, want)
+		}
+	})
+
+	t.Run("旧包不返回 data 时为 nil", func(t *testing.T) {
+		resp, err := ParseResult(`{"schema":1,"ok":true,"exit":0}`)
+		if err != nil {
+			t.Fatalf("解析旧结果行失败：%v", err)
+		}
+		if resp.Data != nil {
+			t.Errorf("Data = %v，期望 nil", resp.Data)
+		}
+	})
+
+	t.Run("空 data 序列化时省略", func(t *testing.T) {
+		encoded, err := json.Marshal(Response{Schema: schemaVersion, OK: true})
+		if err != nil {
+			t.Fatalf("编码 Response 失败：%v", err)
+		}
+		if strings.Contains(string(encoded), `"data"`) {
+			t.Errorf("Data 为空时应省略字段：%s", encoded)
+		}
+
+		encoded, err = json.Marshal(Response{Schema: schemaVersion, OK: true, Data: map[string]string{"algo": "MD5"}})
+		if err != nil {
+			t.Fatalf("编码带 data 的 Response 失败：%v", err)
+		}
+		if !strings.Contains(string(encoded), `"data"`) {
+			t.Errorf("Data 非空时应输出字段：%s", encoded)
+		}
+	})
+}
+
+// TestInvokeContextAction 覆盖 InvokeContext.Action（PK-23）：编码、省略与旧 context 兼容。
+func TestInvokeContextAction(t *testing.T) {
+	req := Request{
+		Schema: schemaVersion,
+		Op:     opInvoke,
+		Context: &InvokeContext{
+			Source:   InvokeSourceXD,
+			Selected: []string{"/sdcard/a.tar.zst"},
+			Action:   "unpack",
+		},
+	}
+	line, err := encodeRequestLine(req)
+	if err != nil {
+		t.Fatalf("编码失败：%v", err)
+	}
+	if !strings.Contains(string(line), `"action":"unpack"`) {
+		t.Errorf("请求 JSON 应包含 action：%q", line)
+	}
+	decoded := decodeRequestLine(t, line)
+	if decoded.Context == nil {
+		t.Fatal("Context 不应为 nil")
+	}
+	if decoded.Context.Action != "unpack" {
+		t.Errorf("Action = %q，期望 unpack", decoded.Context.Action)
+	}
+	if decoded.Context.Source != InvokeSourceXD {
+		t.Errorf("Source = %q，期望 %q", decoded.Context.Source, InvokeSourceXD)
+	}
+
+	// Action 为空时省略，不影响传统调用。
+	line, err = encodeRequestLine(Request{
+		Schema:  schemaVersion,
+		Op:      opInvoke,
+		Context: &InvokeContext{Source: InvokeSourceMenu},
+	})
+	if err != nil {
+		t.Fatalf("编码失败：%v", err)
+	}
+	if strings.Contains(string(line), `"action"`) {
+		t.Errorf("Action 为空时应省略：%q", line)
+	}
+
+	// 旧主包发出的 context 没有 action 字段，解析后应为空串。
+	old := decodeRequestLine(t, []byte(`{"schema":1,"op":"invoke","context":{"source":"fm","dir":"/tmp"}}`))
+	if old.Context == nil {
+		t.Fatal("旧 context 解析失败")
+	}
+	if old.Context.Action != "" {
+		t.Errorf("旧 context 的 Action = %q，期望空", old.Context.Action)
+	}
+}

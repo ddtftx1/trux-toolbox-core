@@ -128,9 +128,12 @@ func (m *Model) startExtract(target string, allowOverLimit bool) tea.Cmd {
 	m.targetPath = target
 	m.runningMode = modeExtract
 	m.resultMode = modeExtract
+	m.runningProvider = false
 	m.lastAllowOverLimit = allowOverLimit
 	m.runningDone = 0
 	m.runningTotal = 0
+	m.runningElapsed = 0
+	m.runStarted = time.Time{}
 	m.logs = nil
 	m.phase = 0
 	m.screen = screenRunning
@@ -165,8 +168,11 @@ func (m *Model) startCompress(dst string) tea.Cmd {
 	m.targetPath = dst
 	m.runningMode = modeCompress
 	m.resultMode = modeCompress
+	m.runningProvider = false
 	m.runningDone = 0
 	m.runningTotal = 0
+	m.runningElapsed = 0
+	m.runStarted = time.Time{}
 	m.logs = nil
 	m.phase = 0
 	m.screen = screenRunning
@@ -220,11 +226,15 @@ func (m *Model) handleDone(msg doneMsg) {
 		}
 		m.screen = screenResult
 	case errors.Is(msg.err, context.Canceled):
+		errText := resultInterruptedText
+		if m.runningProvider {
+			errText = providerInterruptedText
+		}
 		m.result = resultState{
 			status:  resultInterrupted,
 			target:  m.targetPath,
 			entries: msg.done,
-			errText: resultInterruptedText,
+			errText: errText,
 		}
 		m.screen = screenResult
 	case errors.Is(msg.err, archive.ErrZipBomb) && !m.lastAllowOverLimit:
@@ -264,10 +274,14 @@ func (m *Model) handleCompressDone(msg compressDoneMsg) {
 			elapsed: msg.elapsed,
 		}
 	case errors.Is(msg.err, context.Canceled):
+		errText := compressInterruptedText
+		if m.runningProvider {
+			errText = providerInterruptedText
+		}
 		m.result = resultState{
 			status:  resultInterrupted,
 			target:  msg.dst,
-			errText: compressInterruptedText,
+			errText: errText,
 		}
 	default:
 		m.result = resultState{

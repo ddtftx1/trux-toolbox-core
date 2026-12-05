@@ -5,6 +5,8 @@
 //   - 扫描并校验每个包的 manifest.json（PK-04，校验规则见 docs/PACKAGING.md 第 4 节），
 //     含 accepts / accepts_kind / extra_menu / summary 扩展字段，并用 MatchesEntry
 //     按扩展名判断包是否参与「扩展…」菜单（PK-08/PK-09）；
+//   - 解析 manifest.capabilities（archive/hash/storage）并按 PK-23 聚合为
+//     ArchiveFormatProviders / HashAlgoProviders / StorageProvider，供主包模块融合接入；
 //   - 按 order 升序、同 order 按 name 升序提供给主菜单（PK-03）；
 //   - fork 子进程，通过 stdin/stdout 各一行 JSON 完成调用（PK-02），请求可携带
 //     界面上下文 InvokeContext（PK-19，schema 仍为 1，向后兼容）；

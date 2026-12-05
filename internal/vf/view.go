@@ -34,6 +34,8 @@ func (m *Model) View() string {
 	switch m.screen {
 	case screenInput:
 		lines = m.renderInput(width)
+	case screenAlgorithm:
+		lines = m.renderAlgorithm(width)
 	case screenExpected:
 		lines = m.renderExpected(width)
 	case screenProgress:
@@ -96,6 +98,7 @@ func (m *Model) renderChoice(width int) []string {
 		}
 		lines = append(lines, ui.Truncate(marker+label, width))
 	}
+	lines = append(lines, m.algoHintLines(width)...)
 	return lines
 }
 
@@ -110,25 +113,49 @@ func (m *Model) renderInput(width int) []string {
 	return lines
 }
 
-// renderExpected 渲染期望 SHA-256 输入屏（选完文件后）。
-func (m *Model) renderExpected(width int) []string {
-	lines := []string{ui.TruncateEllipsis(expectedTitle, width), ""}
-	lines = append(lines, wrapField(fieldFile, m.path, width)...)
-	lines = append(lines, wrapField(fieldSize, files.FormatSize(m.size), width)...)
-	lines = append(lines, "", ui.InputLine(expectedLbl, m.expectedInput, width))
-	lines = append(lines, m.noticeLines(width)...)
+// renderAlgorithm 渲染算法选择屏（多算法时才进入）。
+func (m *Model) renderAlgorithm(width int) []string {
+	lines := []string{ui.TruncateEllipsis(algorithmTitle, width), ""}
+	for index := range m.algos {
+		marker := emptyMarker
+		if index == m.algoCursor {
+			marker = cursorMarker
+		}
+		lines = append(lines, ui.Truncate(marker+m.algos[index].name, width))
+	}
 	return lines
 }
 
-// renderProgress 渲染 SHA-256 计算进度屏（VF-05/U-05）。
+// renderExpected 渲染期望值输入屏（选完文件/算法后）。
+func (m *Model) renderExpected(width int) []string {
+	algo := m.algorithm()
+	lines := []string{ui.TruncateEllipsis(expectedTitleText(algo.name), width), ""}
+	lines = append(lines, wrapField(fieldAlgorithm, algo.name, width)...)
+	lines = append(lines, wrapField(fieldFile, m.path, width)...)
+	lines = append(lines, wrapField(fieldSize, files.FormatSize(m.size), width)...)
+	lines = append(lines, "", ui.InputLine(expectedInputLabel(algo.name), m.expectedInput, width))
+	lines = append(lines, m.noticeLines(width)...)
+	lines = append(lines, m.algoHintLines(width)...)
+	return lines
+}
+
+// renderProgress 渲染计算进度屏（VF-05/U-05）；扩展算法显示不确定进度 + 已运行时长。
 func (m *Model) renderProgress(width int) []string {
-	lines := []string{ui.TruncateEllipsis(progressTitle, width), ""}
+	algo := m.algorithm()
+	lines := []string{ui.TruncateEllipsis(progressTitleText(algo.name), width), ""}
+	lines = append(lines, wrapField(fieldAlgorithm, algo.name, width)...)
 	lines = append(lines, wrapField(fieldFile, m.path, width)...)
 	lines = append(lines, wrapField(fieldExpected, m.expected, width)...)
-	readText := files.FormatSize(m.progress.read) + " / " + files.FormatSize(m.progress.total)
-	lines = append(lines, wrapField(fieldRead, readText, width)...)
-	lines = append(lines, ui.RenderProgress(progressRatio(m.progress.read, m.progress.total), "", width))
-	lines = append(lines, wrapField(fieldElapsed, formatElapsed(m.progress.elapsed), width)...)
+	if m.progress.indeterminate {
+		lines = append(lines, ui.TruncateEllipsis(progressIndeterminateText, width))
+		lines = append(lines, indeterminateBar(width))
+		lines = append(lines, wrapField(fieldRunning, formatElapsed(m.progress.elapsed), width)...)
+	} else {
+		readText := files.FormatSize(m.progress.read) + " / " + files.FormatSize(m.progress.total)
+		lines = append(lines, wrapField(fieldRead, readText, width)...)
+		lines = append(lines, ui.RenderProgress(progressRatio(m.progress.read, m.progress.total), "", width))
+		lines = append(lines, wrapField(fieldElapsed, formatElapsed(m.progress.elapsed), width)...)
+	}
 	lines = append(lines, "", styleFaint.Render(ui.TruncateEllipsis(progressHint, width)))
 	lines = append(lines, m.noticeLines(width)...)
 	return lines
@@ -137,8 +164,14 @@ func (m *Model) renderProgress(width int) []string {
 // renderResult 渲染结果页（VF-04/VF-05）。
 func (m *Model) renderResult(width int) []string {
 	lines := []string{ui.TruncateEllipsis(resultTitle, width), ""}
+	if m.result.algorithm == "" {
+		lines = append(lines, wrapField(fieldAlgorithm, m.algorithm().name, width)...)
+	} else {
+		lines = append(lines, wrapField(fieldAlgorithm, m.result.algorithm, width)...)
+	}
 	lines = append(lines, wrapField(fieldFile, m.path, width)...)
 	lines = append(lines, wrapField(fieldSize, files.FormatSize(m.size), width)...)
+
 	expected := m.result.expected
 	if expected == "" {
 		expected = dashText
@@ -185,9 +218,20 @@ func (m *Model) conclusionLine(width int) string {
 	return style.Render(ui.TruncateEllipsis(text, width))
 }
 
+// indeterminateBar 渲染不确定进度条（扩展算法无内部进度）。
+func indeterminateBar(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if width < 6 {
+		return ui.TruncateEllipsis("……", width)
+	}
+	return "[" + strings.Repeat("░", width-2) + "]"
+}
+
 // wrapField 渲染「标签 + 值」；值按剩余宽度折行，后续行按标签宽度缩进。
 //
-// 64 字符哈希必须完整显示、不得截断（VF-04），因此这里用 ui.Wrap 折行。
+// 64/128 字符哈希必须完整显示、不得截断（VF-04），因此这里用 ui.Wrap 折行。
 func wrapField(label, value string, width int) []string {
 	labelWidth := ui.Width(label)
 	avail := width - labelWidth
@@ -225,6 +269,14 @@ func (m *Model) noticeLines(width int) []string {
 		return []string{"", styleError.Render(text)}
 	}
 	return []string{"", styleFaint.Render(text)}
+}
+
+// algoHintLines 在未安装 hash 能力附加包时，于屏底给出灰字提示（VF-03）。
+func (m *Model) algoHintLines(width int) []string {
+	if len(m.algos) > 1 {
+		return nil
+	}
+	return []string{"", styleFaint.Render(ui.TruncateEllipsis(algoHintNoPack, width))}
 }
 
 // progressRatio 返回进度比例（0..1）。

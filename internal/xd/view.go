@@ -233,6 +233,9 @@ func (m *Model) inputLines(width int) []string {
 func (m *Model) unsupportedLines(width int) []string {
 	lines := []string{unsupportedTitle, ""}
 	lines = append(lines, wrapLines(unsupportedText, width)...)
+	if !m.hasArchiveCapability() {
+		lines = append(lines, archivePacksHint)
+	}
 	lines = append(lines, "")
 	lines = append(lines, renderButtons([]string{btnReselect, btnBack}, m.unsupportedFocus, width))
 	return lines
@@ -271,6 +274,9 @@ func (m *Model) runningLines(width, height int) []string {
 		title,
 		targetLabel + shortPath(m.targetPath, width-ui.Width(targetLabel)),
 		m.progressLine(width),
+	}
+	if m.runningMode == modeCompress && m.runningElapsed > 0 {
+		lines = append(lines, sprintf(runningElapsedFmt, formatElapsed(m.runningElapsed)))
 	}
 	if rest := height - len(lines); rest >= 2 {
 		lines = append(lines, runningLogTitle)
@@ -333,6 +339,9 @@ func (m *Model) compressFormatLines(width int) []string {
 		}
 		lines = append(lines, ui.TruncateEllipsis(ui.Sanitize(line), width))
 	}
+	if !m.hasArchiveCapability() {
+		lines = append(lines, archivePacksHint)
+	}
 	if m.compressNotice != "" {
 		lines = append(lines, "")
 		lines = append(lines, wrapLines(m.compressNotice, width)...)
@@ -391,6 +400,9 @@ func (m *Model) extendedFormatLines(width int) []string {
 	lines = append(lines, wrapLines(extendedText, width)...)
 	if m.extendedSuffix != "" {
 		lines = append(lines, ui.TruncateEllipsis(sprintf(extendedSuffixFmt, m.extendedSuffix), width))
+	}
+	if !m.hasArchiveCapability() {
+		lines = append(lines, archivePacksHint)
 	}
 	lines = append(lines, "")
 	lines = append(lines, renderButtons([]string{btnOpenPackMgr, btnChangeFile, btnBack}, m.extendedFocus, width))

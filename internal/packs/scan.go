@@ -65,6 +65,9 @@ type Manifest struct {
 	ExtraMenu bool `json:"extra_menu"`
 	// Summary 是一句话用途说明，显示在「附加包管理」列表第 2 行（PN-01）。
 	Summary string `json:"summary"`
+	// Capabilities 是融合接入声明（PK-23）；省略表示不融合，保持旧行为。
+	// 扫描时逐项校验，非法项被丢弃并记 ScanError（不阻断包本身）。
+	Capabilities []Capability `json:"capabilities"`
 }
 
 // ScanError 描述一个被跳过的包（或其 manifest）及原因。
@@ -192,10 +195,14 @@ func DefaultDir() string {
 //   - timeout_sec 合法范围 1..3600（0/缺省取 30s）；
 //   - manifest.json 不得超过 maxManifestBytes；
 //   - accepts / accepts_kind 合法（PACKAGING 第 4 节）；
+//   - capabilities 逐项校验：非法项整项丢弃并记 ScanError，但不阻断包本身（PK-23）；
 //   - requires 中任一命令 exec.LookPath 失败时保留该包，但标记 Unavailable 并记录缺失项。
 //
 // 单个包坏掉不影响其他包；packsDir 不存在（干净的首次安装）返回空结果且不报错。
 // 返回的包按 order 升序、同 order 按 name 升序排列。
+//
+// 注意：返回的 ScanError 既包含「被跳过的包」原因，也包含 capabilities 的非阻断提示
+// （后者对应的包仍在 packages 中）。调用方统计「跳过包数」时需自行区分。
 //
 // 本函数只返回「生效且有效」的包，是既有调用方的兼容入口；需要展示无效/重复包
 // （附加包管理列表）时用 ScanInstalled。
@@ -261,10 +268,11 @@ func ScanInstalled(packsDir string) ([]Installed, []ScanError) {
 			// packs 目录下散落的普通文件不是包，忽略。
 			continue
 		}
-		pkg, scanErr := scanOnePack(absDir, entry.Name())
+		pkg, scanErr, capabilityErrs := scanOnePack(absDir, entry.Name())
 		item := scannedPack{
-			dirName: entry.Name(),
-			dir:     filepath.Join(absDir, entry.Name()),
+			dirName:        entry.Name(),
+			dir:            filepath.Join(absDir, entry.Name()),
+			capabilityErrs: capabilityErrs,
 		}
 		if scanErr != nil {
 			item.scanErr = scanErr
@@ -304,6 +312,9 @@ func ScanInstalled(packsDir string) ([]Installed, []ScanError) {
 				Duplicate: true,
 			})
 		default:
+			// 合法 capability 之外的问题不阻断包；这些问题（非法 capability）
+			// 仍要进 ScanError 列表，供 UI 提示（PK-23 / PK-05）。
+			scanErrs = append(scanErrs, item.capabilityErrs...)
 			installed = append(installed, Installed{
 				DirName: item.dirName,
 				Dir:     item.dir,
@@ -322,6 +333,8 @@ type scannedPack struct {
 	dir     string
 	pkg     *Package
 	scanErr *ScanError
+	// capabilityErrs 是该包 capabilities 的非阻断问题（包本身有效）。
+	capabilityErrs []ScanError
 }
 
 // resolveDuplicateNames 按 PACKAGING 4.3 为同名包选出生效项。
@@ -405,7 +418,11 @@ func isPackDir(packsDir string, entry fs.DirEntry) bool {
 }
 
 // scanOnePack 校验单个包目录；失败返回 ScanError，成功返回已规范化的 Package。
-func scanOnePack(packsDir, dirName string) (Package, *ScanError) {
+// scanOnePack 校验单个包目录；失败返回 ScanError，成功返回已规范化的 Package。
+//
+// 第三个返回值是 capabilities 的非阻断问题（非法 capability 已被丢弃）：包仍然有效，
+// 调用方应把它们并入 ScanError 列表供 UI 展示（PK-23 / PK-05）。
+func scanOnePack(packsDir, dirName string) (Package, *ScanError, []ScanError) {
 	pkgDir := filepath.Join(packsDir, dirName)
 	manifestPath := filepath.Join(pkgDir, manifestFilename)
 
@@ -413,19 +430,19 @@ func scanOnePack(packsDir, dirName string) (Package, *ScanError) {
 	if err != nil {
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return Package{}, &ScanError{Name: dirName, Path: manifestPath, Reason: scanReasonMissingManifest}
+			return Package{}, &ScanError{Name: dirName, Path: manifestPath, Reason: scanReasonMissingManifest}, nil
 		case errors.Is(err, errManifestTooLarge):
 			return Package{}, &ScanError{
 				Name:   dirName,
 				Path:   manifestPath,
 				Reason: fmt.Sprintf(scanReasonManifestTooLarge, maxManifestBytes),
-			}
+			}, nil
 		default:
 			return Package{}, &ScanError{
 				Name:   dirName,
 				Path:   manifestPath,
 				Reason: fmt.Sprintf(scanReasonReadManifest, err),
-			}
+			}, nil
 		}
 	}
 
@@ -435,11 +452,11 @@ func scanOnePack(packsDir, dirName string) (Package, *ScanError) {
 			Name:   dirName,
 			Path:   manifestPath,
 			Reason: fmt.Sprintf(scanReasonParseManifest, err),
-		}
+		}, nil
 	}
 
 	if reason := validateManifest(pkgDir, &manifest); reason != "" {
-		return Package{}, &ScanError{Name: dirName, Path: manifestPath, Reason: reason}
+		return Package{}, &ScanError{Name: dirName, Path: manifestPath, Reason: reason}, nil
 	}
 
 	// 缺省值按 PACKAGING 第 4 节补齐，后续调用方只需读 Package。
@@ -454,13 +471,17 @@ func scanOnePack(packsDir, dirName string) (Package, *ScanError) {
 		manifest.AcceptsKind = acceptsKindFile
 	}
 
+	// capabilities 校验不阻断包：非法项整项丢弃，其余保留（PK-23）。
+	capabilities, capabilityErrs := sanitizeCapabilities(manifest.Capabilities, dirName, manifestPath)
+	manifest.Capabilities = capabilities
+
 	missing := missingCommands(manifest.Requires)
 	return Package{
 		Manifest:    manifest,
 		Dir:         pkgDir,
 		Unavailable: len(missing) > 0,
 		Missing:     missing,
-	}, nil
+	}, nil, capabilityErrs
 }
 
 // validateManifest 按 PACKAGING 第 4 节校验字段；返回空串表示通过。

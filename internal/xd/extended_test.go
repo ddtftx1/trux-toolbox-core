@@ -65,7 +65,7 @@ func TestExtendedFormatScreenRendered(t *testing.T) {
 		t.Fatalf("extendedSuffix = %q", next.extendedSuffix)
 	}
 	view := next.View()
-	for _, want := range []string{extendedTitle, "该格式需要「文件扩展」附加包", btnOpenPackMgr, btnChangeFile, btnBack, ".tar.zst"} {
+	for _, want := range []string{extendedTitle, "该格式需要安装附加包", btnOpenPackMgr, btnChangeFile, btnBack, ".tar.zst"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("扩展提示屏缺少 %q：\n%s", want, view)
 		}

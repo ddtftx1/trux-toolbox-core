@@ -18,6 +18,10 @@ const (
 	InvokeSourceMenu = "menu"
 	// InvokeSourceFM 表示从文件管理器「扩展…」进入。
 	InvokeSourceFM = "fm"
+	// InvokeSourceXD 表示融合调用的解压/压缩入口（PK-23）。
+	InvokeSourceXD = "xd"
+	// InvokeSourceVF 表示融合调用的校验入口（PK-23）。
+	InvokeSourceVF = "vf"
 )
 
 const (
@@ -61,6 +65,9 @@ type InvokeContext struct {
 	Selected []string `json:"selected,omitempty"`
 	// Multi 表示调用时是否处于多选状态。
 	Multi bool `json:"multi,omitempty"`
+	// Action 是融合调用的动作（PK-23），例如 "unpack" / "pack" / "hash" / "storage"；
+	// 从主菜单/文件管理器「扩展…」进入的传统调用不带该字段。
+	Action string `json:"action,omitempty"`
 }
 
 // Response 是附加包写到 stdout 最后一行的一行 JSON（PACKAGING 第 4 节）。
@@ -69,6 +76,9 @@ type Response struct {
 	OK     bool   `json:"ok"`
 	Exit   int    `json:"exit"`
 	Error  string `json:"error"`
+	// Data 是融合调用（PK-23）的可选结构化结果，例如 hash 的
+	// {"algo":"MD5","value":"..."}；旧附加包不返回该字段时为空。
+	Data map[string]string `json:"data,omitempty"`
 }
 
 // normalized 为缺省字段补上协议默认值：schema 固定 1，op 默认 invoke。

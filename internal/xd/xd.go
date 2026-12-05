@@ -29,6 +29,7 @@ import (
 	"github.com/ddtftx1/trux-toolbox-core/internal/archive"
 	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
 	"github.com/ddtftx1/trux-toolbox-core/internal/files"
+	"github.com/ddtftx1/trux-toolbox-core/internal/packs"
 	"github.com/ddtftx1/trux-toolbox-core/internal/pkgmgr"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
@@ -67,6 +68,10 @@ type compressFormat struct {
 	tool      string
 	pkg       string
 	available bool
+	// provider 为 true 表示该格式由附加包提供（M8 融合格式），始终可用。
+	provider bool
+	// owner 是提供该格式的附加包 manifest name（provider 项有效）。
+	owner string
 }
 
 // screen 标识解压缩模块的内部屏幕。
@@ -147,6 +152,9 @@ type Options struct {
 	// PkgOptions 注入包管理器依赖（AR-05 代装；零值使用真实 pkg，
 	// 测试可注入 LookPath/Run 以避免真实安装）。
 	PkgOptions pkgmgr.Options
+	// ArchivePacks 是已启用（status=enabled，可能仍有 Unavailable）且声明了
+	// archive 能力的附加包（M8/PK-23）。为空表示只用主包内置格式。
+	ArchivePacks []packs.Package
 }
 
 // Model 是解压缩文件模块状态。
@@ -192,6 +200,10 @@ type Model struct {
 	compressOutput       ui.Input
 	compressOutputErr    string
 	compressPendingPath  string
+	compressPendingSpec  archive.FormatSpec
+
+	// 解压融合格式（M8）：选中的附加包格式；Owner=="" 表示内置格式。
+	pendingUnpackSpec archive.FormatSpec
 
 	// 任务执行状态（解压/压缩共用）。
 	runID              int
@@ -204,6 +216,10 @@ type Model struct {
 	logs               []string
 	phase              int
 	lastAllowOverLimit bool
+	runStarted         time.Time
+	runningElapsed     time.Duration
+	// runningProvider 表示当前任务由附加包执行（中断/清理语义与内置引擎不同）。
+	runningProvider bool
 
 	// 结果页。
 	result      resultState
@@ -301,6 +317,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.handleCompressDone(msg)
 		return m, nil
+	case tickMsg:
+		if m.screen != screenRunning || msg.runID != m.runID {
+			return m, nil
+		}
+		m.runningElapsed = time.Since(m.runStarted)
+		return m, waitEvent(m.events)
 	case installLogMsg:
 		if m.screen != screenInstalling || msg.runID != m.installRunID {
 			return m, nil
@@ -466,11 +488,12 @@ func (m *Model) submitArchiveInput() tea.Cmd {
 	}
 	m.inputErr = ""
 	m.archivePath = path
-	if archive.DetectFormat(path) == archive.Unknown {
+	spec, ok := m.detectUnpackSpec(path)
+	if !ok {
 		m.enterArchiveUnknownScreen(path)
 		return nil
 	}
-	m.enterTarget(path)
+	m.enterArchiveTarget(path, spec)
 	return nil
 }
 
@@ -496,19 +519,30 @@ func (m *Model) startPicker(purpose pickerPurpose, cancelScreen screen) tea.Cmd 
 func (m *Model) selectArchive(path string) tea.Cmd {
 	m.picker = nil
 	m.archivePath = path
-	if archive.DetectFormat(path) == archive.Unknown {
+	spec, ok := m.detectUnpackSpec(path)
+	if !ok {
 		m.enterArchiveUnknownScreen(path)
 		return nil
 	}
-	m.enterTarget(path)
+	m.enterArchiveTarget(path, spec)
 	return nil
 }
 
-// enterTarget 进入目标屏并填入默认目标目录（SPEC XD-04）。
+// enterTarget 进入目标屏并填入默认目标目录（内置格式，SPEC XD-04）。
 func (m *Model) enterTarget(path string) {
+	m.enterArchiveTarget(path, archive.FormatSpec{})
+}
+
+// enterArchiveTarget 进入目标屏；附加包格式按命中的完整扩展名推导默认目标目录。
+func (m *Model) enterArchiveTarget(path string, spec archive.FormatSpec) {
+	m.pendingUnpackSpec = spec
 	m.archivePath = path
 	m.targetInput = ui.NewInput()
-	m.targetInput.SetValue(defaultTargetDir(path))
+	if spec.Owner != "" {
+		m.targetInput.SetValue(defaultTargetDirForSpec(path, spec))
+	} else {
+		m.targetInput.SetValue(defaultTargetDir(path))
+	}
 	m.targetErr = ""
 	m.screen = screenTarget
 }
@@ -570,7 +604,7 @@ func (m *Model) submitTargetInput() tea.Cmd {
 		return nil
 	default:
 		m.targetErr = ""
-		return m.startExtract(path, false)
+		return m.startUnpackTask(path)
 	}
 }
 
@@ -580,13 +614,13 @@ func (m *Model) handleMergeKey(msg tea.KeyMsg) tea.Cmd {
 	case "left", "right":
 		m.confirmFocus = 1 - m.confirmFocus
 	case "y":
-		return m.startExtract(m.pendingTarget, false)
+		return m.startUnpackTask(m.pendingTarget)
 	case "n", "esc":
 		m.screen = screenTarget
 		m.confirmFocus = 0
 	case "enter":
 		if m.confirmFocus == 0 {
-			return m.startExtract(m.pendingTarget, false)
+			return m.startUnpackTask(m.pendingTarget)
 		}
 		m.screen = screenTarget
 		m.confirmFocus = 0
@@ -664,6 +698,7 @@ func (m *Model) resetToMethod() {
 	m.targetInput = ui.NewInput()
 	m.targetErr = ""
 	m.pendingTarget = ""
+	m.pendingUnpackSpec = archive.FormatSpec{}
 	m.result = resultState{}
 	m.logs = nil
 	m.confirmFocus = 0
@@ -693,6 +728,10 @@ func (m *Model) resetToCompressSource() {
 	m.compressOutput = ui.NewInput()
 	m.compressOutputErr = ""
 	m.compressPendingPath = ""
+	m.compressPendingSpec = archive.FormatSpec{}
+	m.pendingUnpackSpec = archive.FormatSpec{}
+	m.runningElapsed = 0
+	m.runStarted = time.Time{}
 	m.result = resultState{}
 	m.logs = nil
 	m.confirmFocus = 0
@@ -795,21 +834,39 @@ func (m *Model) enterCompressFormat() {
 // rar 只能解压、不能压缩（AR-07 / 最新口径），因此不列入压缩格式屏；
 // zip 恒可用，其余按 LookPath 探测工具。
 func (m *Model) buildCompressFormats() []compressFormat {
-	formats := []compressFormat{
-		{format: archive.Zip, label: formatZipLabel, ext: formatZipExt, available: true},
-		{format: archive.SevenZ, label: format7zLabel, ext: format7zExt, tool: tool7zName, pkg: pkg7zName},
-		{format: archive.TarGz, label: formatTarGzLabel, ext: formatTarGzExt, tool: toolTarName, pkg: pkgTarName},
-	}
 	lookPath := m.opts.LookPath
 	if lookPath == nil {
 		lookPath = executil.LookPath
 	}
-	for index := range formats {
-		if formats[index].tool == "" {
-			continue
+	formats := make([]compressFormat, 0, len(archive.BuiltinFormats(archive.FormatOpPack))+4)
+	for _, spec := range archive.BuiltinFormats(archive.FormatOpPack) {
+		format := compressFormat{
+			format:    formatForSpecName(spec.Name),
+			label:     spec.Name,
+			ext:       specPrimaryExt(spec),
+			available: true,
 		}
-		_, err := lookPath(formats[index].tool)
-		formats[index].available = err == nil
+		switch spec.Name {
+		case "7z":
+			format.tool, format.pkg = tool7zName, pkg7zName
+		case "tar.gz":
+			format.tool, format.pkg = toolTarName, pkgTarName
+		}
+		if format.tool != "" {
+			_, err := lookPath(format.tool)
+			format.available = err == nil
+		}
+		formats = append(formats, format)
+	}
+	// 附加包提供的扩展压缩格式追加在后；provider 项始终可用（M8）。
+	for _, spec := range m.providerFormatSpecs(archive.FormatOpPack) {
+		formats = append(formats, compressFormat{
+			label:     specPrimaryExt(spec),
+			ext:       specPrimaryExt(spec),
+			available: true,
+			provider:  true,
+			owner:     spec.Owner,
+		})
 	}
 	return formats
 }
@@ -825,7 +882,7 @@ func (m *Model) currentCompressFormat() compressFormat {
 // compressFormatFor 返回指定归档格式的选项；找不到时回退 zip。
 func (m *Model) compressFormatFor(target archive.Format) compressFormat {
 	for _, format := range m.compressFormats {
-		if format.format == target {
+		if !format.provider && format.format == target {
 			return format
 		}
 	}
@@ -898,6 +955,12 @@ func (m *Model) submitCompressOutput() tea.Cmd {
 		return nil
 	}
 	m.compressNotice = notice
+	spec, ok := m.detectPackExecution(path)
+	if !ok {
+		m.compressOutputErr = errOutputExtUnknown
+		return nil
+	}
+	m.compressPendingSpec = spec
 	if path == m.compressSource {
 		m.compressOutputErr = errOutputIsSource
 		return nil
@@ -938,7 +1001,7 @@ func (m *Model) submitCompressOutput() tea.Cmd {
 		return nil
 	default:
 		m.compressOutputErr = ""
-		return m.startCompress(path)
+		return m.startCompressTask(path, spec)
 	}
 }
 
@@ -948,13 +1011,13 @@ func (m *Model) handleOverwriteKey(msg tea.KeyMsg) tea.Cmd {
 	case "left", "right":
 		m.confirmFocus = 1 - m.confirmFocus
 	case "y":
-		return m.startCompress(m.compressPendingPath)
+		return m.startCompressTask(m.compressPendingPath, m.compressPendingSpec)
 	case "n", "esc":
 		m.screen = screenCompressOutput
 		m.confirmFocus = 0
 	case "enter":
 		if m.confirmFocus == 0 {
-			return m.startCompress(m.compressPendingPath)
+			return m.startCompressTask(m.compressPendingPath, m.compressPendingSpec)
 		}
 		m.screen = screenCompressOutput
 		m.confirmFocus = 0

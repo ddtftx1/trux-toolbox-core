@@ -37,9 +37,9 @@ const (
 	unsupportedTitle = "无法解压"
 	unsupportedText  = "该文件不是主包支持的压缩格式（.7z/.zip/.rar/.tar.gz）"
 
-	// 扩展归档提示（SPEC AR-09）：主包不管，引导用户去附加包管理。
+	// 扩展归档提示（SPEC AR-09 / M8）：主包不管，引导用户安装附加包。
 	extendedTitle     = "需要文件扩展附加包"
-	extendedText      = "该格式需要「文件扩展」附加包"
+	extendedText      = "该格式需要安装附加包"
 	extendedSuffixFmt = "检测到扩展名: %s"
 	btnOpenPackMgr    = "去附加包管理"
 	btnChangeFile     = "换文件"
@@ -136,11 +136,13 @@ const (
 	resultSizeFmt             = "大小: %s"
 	resultElapsedFmt          = "耗时: %s"
 	compressInterruptedText   = "已中断，临时文件已清理"
-	unitByte                  = "B"
-	unitKB                    = "KB"
-	unitMB                    = "MB"
-	unitGB                    = "GB"
-	unitFormat                = "%.1f %s"
+	// providerInterruptedText 用于附加包执行中断：第三方包不保证清理半成品（A-11）。
+	providerInterruptedText = "已中断（附加包可能留下不完整的输出）"
+	unitByte                = "B"
+	unitKB                  = "KB"
+	unitMB                  = "MB"
+	unitGB                  = "GB"
+	unitFormat              = "%.1f %s"
 
 	// AR-05 代装流程（压缩格式屏 Enter 灰项 → 确认 → pkgmgr.Install）。
 	installConfirmTitle   = "确认安装"
@@ -157,14 +159,20 @@ const (
 const (
 	errOutputEmpty          = "输出路径不能为空"
 	errOutputIsDir          = "输出路径是目录，请输入带文件名的完整路径"
-	errOutputExtUnknown     = "输出文件扩展名必须是 .zip/.7z/.tar.gz 之一"
+	errOutputExtUnknown     = "输出文件扩展名不受支持（需内置压缩格式或已安装附加包提供的格式）"
 	errOutputRarUnsupported = "rar 只能解压，不能压缩；请选择 .zip/.7z/.tar.gz 输出"
 	compressByExtFormat     = "按扩展名压缩为 %s"
-	errOutputIsSource       = "输出路径不能与压缩源相同"
-	errOutputInsideSource   = "输出路径不能位于要压缩的目录内部"
-	errParentNotExist       = "输出目录不存在"
-	errParentNotDir         = "输出路径的父级不是目录"
-	errParentNotWritable    = "输出目录不可写"
+
+	// M8 融合格式与附加包执行。
+	archivePacksHint      = "*部分文件格式需安装附加包"
+	runningElapsedFmt     = "已运行 %s"
+	packMissingFmt        = "附加包 %s 未加载，无法处理该格式"
+	packFailedFmt         = "附加包返回失败（exit %d）"
+	errOutputIsSource     = "输出路径不能与压缩源相同"
+	errOutputInsideSource = "输出路径不能位于要压缩的目录内部"
+	errParentNotExist     = "输出目录不存在"
+	errParentNotDir       = "输出路径的父级不是目录"
+	errParentNotWritable  = "输出目录不可写"
 )
 
 // 底栏提示（K-VF / K-XD）。

@@ -159,23 +159,37 @@ func (m *Model) resolveCompressOutput(raw string, selected compressFormat) (stri
 	if filepath.Ext(path) == "" {
 		path += selected.ext
 	}
-	actual := archive.DetectFormat(path)
-	if actual == archive.Unknown {
-		return "", "", errOutputExtUnknown
-	}
 	// rar 只能解压、不能压缩（AR-07）：压缩输出用 .rar 扩展名直接拒绝。
-	if actual == archive.Rar {
+	if archive.DetectFormat(path) == archive.Rar {
 		return "", "", errOutputRarUnsupported
 	}
+	// 扩展名决定实际执行格式（M8/XC-03）：附加包格式优先按最长后缀匹配，其次内置。
+	spec, ok := m.detectPackExecution(path)
+	if !ok {
+		return "", "", errOutputExtUnknown
+	}
 	notice := ""
-	if actual != selected.format {
-		actualFormat := m.compressFormatFor(actual)
-		if !actualFormat.available {
+	if !m.sameCompressTarget(selected, spec) {
+		notice = sprintf(compressByExtFormat, specPrimaryExt(spec))
+	}
+	// 内置格式仍沿用 AR-05 工具可用性校验；附加包格式始终可用（M8）。
+	if spec.Owner == "" {
+		actualFormat := m.compressFormatFor(formatForSpecName(spec.Name))
+		if actualFormat.tool != "" && !actualFormat.available {
 			return "", "", compressUnavailableText(actualFormat.tool, actualFormat.pkg)
 		}
-		notice = sprintf(compressByExtFormat, actualFormat.ext)
 	}
 	return path, notice, ""
+}
+
+// sameCompressTarget 判断「当前所选格式」与「输出扩展名命中的格式」是否同一目标。
+func (m *Model) sameCompressTarget(selected compressFormat, spec archive.FormatSpec) bool {
+	if selected.provider || spec.Owner != "" {
+		return selected.provider && spec.Owner != "" &&
+			selected.owner == spec.Owner &&
+			normalizeExt(selected.ext) == specPrimaryExt(spec)
+	}
+	return selected.format == formatForSpecName(spec.Name)
 }
 
 // dirWritable 判断目录可写：在目录内创建并删除一个临时探针文件。

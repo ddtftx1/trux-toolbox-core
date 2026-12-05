@@ -63,6 +63,9 @@ type Model struct {
 	packDisabled map[string]bool
 	// installed 是附加包管理列表数据（含无效/重复包，PN-01）。
 	installed []packs.Installed
+	// enabledPacks 是已启用的有效包（Scan 结果按 packs.json 过滤后），
+	// 供 VF/XD 融合扩展与「本地存储」入口使用（PK-23）。
+	enabledPacks []packs.Package
 	// extensions 是传给文件管理器「扩展…」的已启用包（按 order/name）。
 	extensions []packs.Package
 	// scanErrors 是附加包扫描失败原因（M5 PK-05），关于页展示。
@@ -341,6 +344,12 @@ func (m *Model) activateMenuItem() (tea.Model, tea.Cmd) {
 	if item.disabled != "" {
 		m.notice = noticePackDisabledPrefix + item.disabled
 		return m, nil
+	}
+	if item.storage {
+		if item.pack == nil {
+			return m, nil
+		}
+		return m.runStoragePack(*item.pack)
 	}
 	if item.pack != nil {
 		return m.runPack(*item.pack)
@@ -621,18 +630,45 @@ func (m *Model) refreshPacks() {
 	}
 	if m.packsDir == "" {
 		m.installed = nil
+		m.enabledPacks = nil
 		m.extensions = nil
 		m.menu.setPacks(nil)
+		m.menu.setStorage(nil)
 		m.scanErrors = nil
 		return
 	}
 	m.installed, _ = packs.ScanInstalled(m.packsDir)
 	pkgs, errs := packs.Scan(m.packsDir)
-	packEntries := make([]menuEntry, 0, len(pkgs))
-	extensions := make([]packs.Package, 0, len(pkgs))
+	enabled := make([]packs.Package, 0, len(pkgs))
 	for i := range pkgs {
-		pkg := pkgs[i]
-		if m.packDisabled[pkg.Name] {
+		if m.packDisabled[pkgs[i].Name] {
+			continue
+		}
+		enabled = append(enabled, pkgs[i])
+	}
+	m.enabledPacks = enabled
+
+	// MM-01a：有 storage 能力包时，在「文件」二级末尾追加「本地存储」；否则整项不出现。
+	storagePkg, hasStorage := packs.StorageProvider(enabled)
+	var storageItem *menuItem
+	storageName := ""
+	if hasStorage {
+		storageName = storagePkg.Name
+		item := &menuItem{label: menuLocalStorage, pack: &storagePkg, storage: true}
+		if storagePkg.Unavailable {
+			item.disabled = packMissingPrefix + ui.Sanitize(strings.Join(storagePkg.Missing, "、"))
+		}
+		storageItem = item
+	}
+	m.menu.setStorage(storageItem)
+
+	packEntries := make([]menuEntry, 0, len(enabled))
+	extensions := make([]packs.Package, 0, len(enabled))
+	for i := range enabled {
+		pkg := enabled[i]
+		// 融合式包（声明了 capabilities）不得出现在一级栏目或「扩展…」（PK-23/MM-01）；
+		// storage 能力包由 MM-01a 的「本地存储」入口承载。
+		if len(pkg.Capabilities) > 0 || pkg.Name == storageName {
 			continue
 		}
 		display := ui.Sanitize(packLabel(&pkg))

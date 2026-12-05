@@ -1,5 +1,6 @@
-// vf_test.go 覆盖校验文件模块：选择方式导航、路径校验、期望 SHA-256 输入与非法值、
-// 已知 "abc" 的 SHA-256 匹配/不匹配、picker 选中、重新输入、中断、40 列渲染与复制实际哈希。
+// vf_test.go 覆盖校验文件模块（内置 SHA-256 单算法路径）：选择方式导航、路径校验、
+// 期望值输入与非法值、已知 "abc" 的 SHA-256 匹配/不匹配、picker 选中、重新输入、
+// 中断、40 列渲染与复制实际哈希。多算法/附加包融合用例见 algo_test.go。
 package vf
 
 import (
@@ -47,7 +48,7 @@ func update(model *Model, msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// newTestModel 构造测试用模块：HomeDir 指向给定目录，外部命令默认缺失。
+// newTestModel 构造内置 SHA-256 单算法模块：HomeDir 指向给定目录，外部命令缺失。
 func newTestModel(t *testing.T, home string) *Model {
 	t.Helper()
 	lookPath := func(string) (string, error) { return "", os.ErrNotExist }
@@ -102,7 +103,7 @@ func openInput(t *testing.T, model *Model) {
 	}
 }
 
-// chooseFileViaInput 通过手打路径选中文件，并停在期望 SHA-256 输入屏。
+// chooseFileViaInput 通过手打路径选中文件，并停在期望值输入屏（单算法）。
 func chooseFileViaInput(t *testing.T, model *Model, path string) {
 	t.Helper()
 	openInput(t, model)
@@ -111,7 +112,7 @@ func chooseFileViaInput(t *testing.T, model *Model, path string) {
 		t.Fatalf("合法路径不应直接开始计算，应先进入期望值输入屏")
 	}
 	if model.screen != screenExpected {
-		t.Fatalf("选完文件应进入期望 SHA-256 屏，screen=%v", model.screen)
+		t.Fatalf("选完文件应进入期望值屏，screen=%v", model.screen)
 	}
 }
 
@@ -119,7 +120,7 @@ func chooseFileViaInput(t *testing.T, model *Model, path string) {
 func submitExpected(t *testing.T, model *Model, expected string) tea.Cmd {
 	t.Helper()
 	if model.screen != screenExpected {
-		t.Fatalf("当前不在期望 SHA-256 屏，screen=%v", model.screen)
+		t.Fatalf("当前不在期望值屏，screen=%v", model.screen)
 	}
 	model.expectedInput.SetValue(expected)
 	cmd := update(model, keyEnter)
@@ -220,7 +221,7 @@ func TestChoiceNavigation(t *testing.T) {
 }
 
 // TestInputPathValidation 验证空/不存在/目录三类非法路径红字提示且不跳转（VF-02），
-// 合法路径进入期望 SHA-256 屏。
+// 合法路径进入期望值屏。
 func TestInputPathValidation(t *testing.T) {
 	home := t.TempDir()
 	model := newTestModel(t, home)
@@ -245,7 +246,7 @@ func TestInputPathValidation(t *testing.T) {
 	if !strings.Contains(model.notice, noticePathIsDir) || model.screen != screenInput {
 		t.Fatalf("目录提示 = %q screen=%v", model.notice, model.screen)
 	}
-	// ~ 展开后合法 → 期望 SHA-256 屏（不直接计算）。
+	// ~ 展开后合法 → 期望值屏（不直接计算）。
 	path, _ := writeTestFile(t, home, "a.txt", "hello")
 	model.input.SetValue("~/a.txt")
 	if cmd := update(model, keyEnter); cmd != nil {
@@ -276,8 +277,13 @@ func TestKnownSHA256Match(t *testing.T) {
 			t.Fatalf("实际 SHA-256 = %q, want %q", model.result.actual, knownABC)
 		}
 		view := stripANSI(model.View())
-		if !strings.Contains(view, fieldExpected) || !strings.Contains(view, fieldActual) {
-			t.Fatalf("结果页应同时显示期望/实际 SHA-256:\n%s", view)
+		for _, field := range []string{fieldAlgorithm, fieldExpected, fieldActual} {
+			if !strings.Contains(view, field) {
+				t.Fatalf("结果页缺少字段 %q:\n%s", field, view)
+			}
+		}
+		if !strings.Contains(view, fieldAlgorithm+builtinAlgoName) {
+			t.Fatalf("结果页应显示算法 %q:\n%s", builtinAlgoName, view)
 		}
 		if !strings.Contains(view, fieldConclusion+statusMatch) {
 			t.Fatalf("结论应为「%s」:\n%s", statusMatch, view)
@@ -316,7 +322,7 @@ func TestExpectedInputValidation(t *testing.T) {
 
 	// 空输入。
 	update(model, keyEnter)
-	if !model.noticeError || !strings.Contains(model.notice, noticeExpectedEmpty) {
+	if !model.noticeError || !strings.Contains(model.notice, expectedEmptyNotice(builtinAlgoName)) {
 		t.Fatalf("空期望值提示 = %q (err=%v)", model.notice, model.noticeError)
 	}
 	if model.screen != screenExpected {
@@ -331,7 +337,8 @@ func TestExpectedInputValidation(t *testing.T) {
 	} {
 		model.expectedInput.SetValue(invalid)
 		update(model, keyEnter)
-		if !strings.Contains(model.notice, noticeExpectedInvalid) || model.screen != screenExpected {
+		if !strings.Contains(model.notice, expectedInvalidNotice(builtinAlgoName, sha256HexLength)) ||
+			model.screen != screenExpected {
 			t.Fatalf("非法期望值 %q 提示 = %q screen=%v", invalid, model.notice, model.screen)
 		}
 	}
@@ -473,7 +480,7 @@ func TestHashCancelStaysOnResult(t *testing.T) {
 				t.Fatalf("结果页结论应为「已中断」:\n%s", view)
 			}
 			if !strings.Contains(view, interruptedActual) {
-				t.Fatalf("结果页实际哈希应显示「%s」", interruptedActual)
+				t.Fatalf("结果页实际值应显示「%s」", interruptedActual)
 			}
 			assertScreen(t, model, 40, 20)
 		})
@@ -488,7 +495,7 @@ func TestResultWidth40AndHashNotTruncated(t *testing.T) {
 	checkToResult(t, model, path, knownABC)
 	assertScreen(t, model, 40, 20)
 	view := stripANSI(model.View())
-	for _, field := range []string{fieldFile, fieldSize, fieldExpected, fieldActual, fieldElapsed, fieldConclusion} {
+	for _, field := range []string{fieldAlgorithm, fieldFile, fieldSize, fieldExpected, fieldActual, fieldElapsed, fieldConclusion} {
 		if !strings.Contains(view, field) {
 			t.Fatalf("结果页缺少字段 %q:\n%s", field, view)
 		}
@@ -567,7 +574,6 @@ func TestResultButtonsAndBack(t *testing.T) {
 	path, _ := writeTestFile(t, home, "abc.txt", "abc")
 	model := newTestModel(t, home)
 	checkToResult(t, model, path, knownABC)
-	// ←→ 与 ↑↓ 都能切换按钮，且循环。
 	if model.buttons.Cursor() != resultBtnCopy {
 		t.Fatalf("默认按钮 = %d, want %d", model.buttons.Cursor(), resultBtnCopy)
 	}
@@ -602,7 +608,7 @@ func TestResultButtonsAndBack(t *testing.T) {
 	}
 }
 
-// TestExpectedScreenShowsFileAndSize 验证期望值屏可见文件名与大小（用户知晓校验对象）。
+// TestExpectedScreenShowsFileAndSize 验证期望值屏可见算法/文件名/大小。
 func TestExpectedScreenShowsFileAndSize(t *testing.T) {
 	home := t.TempDir()
 	path, _ := writeTestFile(t, home, "abc.txt", "abc")
@@ -610,8 +616,11 @@ func TestExpectedScreenShowsFileAndSize(t *testing.T) {
 	chooseFileViaInput(t, model, path)
 	assertScreen(t, model, 40, 20)
 	view := stripANSI(model.View())
-	if !strings.Contains(view, expectedTitle) {
+	if !strings.Contains(view, expectedTitleText(builtinAlgoName)) {
 		t.Fatalf("期望值屏缺少标题:\n%s", view)
+	}
+	if !strings.Contains(view, fieldAlgorithm+builtinAlgoName) {
+		t.Fatalf("期望值屏应显示算法:\n%s", view)
 	}
 	if !strings.Contains(compactView(model), filepath.Base(path)) {
 		t.Fatalf("期望值屏应显示文件名 %q", filepath.Base(path))
@@ -643,7 +652,7 @@ func TestExpandHome(t *testing.T) {
 	}
 }
 
-// TestProgressScreenShowsExpected 验证进度屏显示文件与期望哈希，40 列不折行（U-02/U-03）。
+// TestProgressScreenShowsExpected 验证进度屏显示算法/文件/期望值，40 列不折行（U-02/U-03）。
 func TestProgressScreenShowsExpected(t *testing.T) {
 	home := t.TempDir()
 	path, _ := writeTestFile(t, home, "a.txt", "progress")
@@ -654,11 +663,14 @@ func TestProgressScreenShowsExpected(t *testing.T) {
 	model.progress = progressState{read: 2, total: 4, elapsed: 120 * time.Millisecond}
 	assertScreen(t, model, 40, 20)
 	view := stripANSI(model.View())
-	if !strings.Contains(view, progressTitle) {
+	if !strings.Contains(view, progressTitleText(builtinAlgoName)) {
 		t.Fatalf("进度屏缺少标题")
 	}
+	if !strings.Contains(view, fieldAlgorithm+builtinAlgoName) {
+		t.Fatalf("进度屏应显示算法")
+	}
 	if !strings.Contains(compactView(model), knownABC) {
-		t.Fatalf("进度屏应显示完整期望哈希:\n%s", view)
+		t.Fatalf("进度屏应显示完整期望值:\n%s", view)
 	}
 	if model.Context() != contextProgress {
 		t.Fatalf("进度屏 Context = %q", model.Context())
