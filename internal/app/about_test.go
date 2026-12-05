@@ -11,15 +11,16 @@ import (
 	"github.com/ddtftx1/trux-toolbox-core/internal/about"
 )
 
-func newTestAbout() *aboutModel {
-	m := newAboutModel("0.1.0", nil)
+func newTestAbout(t *testing.T) *aboutModel {
+	t.Helper()
+	m := newAboutModel("0.1.0", nil, t.TempDir(), t.TempDir())
 	m.width, m.height = 80, 24
 	return m
 }
 
 func TestAboutFieldsOrder(t *testing.T) {
 	t.Parallel()
-	m := newTestAbout()
+	m := newTestAbout(t)
 	want := []string{
 		aboutFieldProject, aboutFieldVersion, aboutFieldAuthor, aboutFieldHomepage,
 		aboutFieldEmail, aboutFieldLicense, aboutFieldComponents, aboutFieldThanks,
@@ -39,7 +40,7 @@ func TestAboutFieldsOrder(t *testing.T) {
 
 func TestAboutComponentsSubmenu(t *testing.T) {
 	t.Parallel()
-	m := newTestAbout()
+	m := newTestAbout(t)
 	m.cursor = 6
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	next := updated.(*aboutModel)
@@ -50,8 +51,8 @@ func TestAboutComponentsSubmenu(t *testing.T) {
 	if !strings.Contains(view, "bubbletea") {
 		t.Fatalf("组件子菜单缺少 bubbletea: %q", view)
 	}
-	if len(about.Components) != 9 {
-		t.Fatalf("第三方组件数 = %d, 期望 9（AB-02）", len(about.Components))
+	if len(about.Components) != 12 {
+		t.Fatalf("第三方组件数 = %d, 期望 12（AB-02）", len(about.Components))
 	}
 	for _, component := range about.Components {
 		if component.Name == "UnRAR" && !strings.Contains(component.Note, "仅解压") {
@@ -67,7 +68,7 @@ func TestAboutComponentsSubmenu(t *testing.T) {
 
 func TestAboutMissingClipboardShowsEmail(t *testing.T) {
 	t.Parallel()
-	m := newTestAbout()
+	m := newTestAbout(t)
 	m.lookPath = func(string) (string, error) { return "", errors.New("not found") }
 	m.cursor = 4
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -90,7 +91,7 @@ func TestAboutMissingClipboardShowsEmail(t *testing.T) {
 
 func TestAboutMissingTermuxOpen(t *testing.T) {
 	t.Parallel()
-	m := newTestAbout()
+	m := newTestAbout(t)
 	m.lookPath = func(string) (string, error) { return "", errors.New("not found") }
 	m.cursor = 3
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
@@ -102,7 +103,7 @@ func TestAboutMissingTermuxOpen(t *testing.T) {
 
 func TestAboutCopyFeedbackFades(t *testing.T) {
 	t.Parallel()
-	m := newTestAbout()
+	m := newTestAbout(t)
 	updated, _ := m.Update(aboutDoneMsg{kind: "copy"})
 	next := updated.(*aboutModel)
 	if next.feedback != aboutCopied {

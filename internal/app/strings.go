@@ -67,15 +67,17 @@ const (
 	aboutFieldEmail      = "反馈邮箱"
 	aboutFieldLicense    = "许可证"
 	aboutFieldComponents = "第三方组件"
-	aboutFieldThanks     = "致谢"
-	aboutThanksEmpty     = "—"
-	aboutActionOpen      = "⏎ 打开"
-	aboutActionCopy      = "⏎ 复制"
-	aboutActionEnter     = "⏎ 进入"
-	aboutCopied          = "已复制到剪贴板"
-	aboutFeedbackKey     = "✓"
-	aboutSkipPrefix      = "* 已跳过 "
-	aboutSkipSuffix      = " 个附加包:"
+	// aboutFieldDonate 是 AB-04 条件字段（第三方组件之后、致谢之前）。
+	aboutFieldDonate = "捐赠"
+	aboutFieldThanks = "致谢"
+	aboutThanksEmpty = "—"
+	aboutActionOpen  = "⏎ 打开"
+	aboutActionCopy  = "⏎ 复制"
+	aboutActionEnter = "⏎ 进入"
+	aboutCopied      = "已复制到剪贴板"
+	aboutFeedbackKey = "✓"
+	aboutSkipPrefix  = "* 已跳过 "
+	aboutSkipSuffix  = " 个附加包:"
 	// aboutComponentsHeader 是组件子菜单标题（UnRAR 限制说明必须可见）。
 	aboutComponentsHeader = "第三方组件（UnRAR 仅解压，不可用于压缩）"
 	// aboutComponentsContextSuffix 是组件子菜单的顶栏上下文后缀。
@@ -87,10 +89,22 @@ const (
 	aboutCurrentEmail            = "当前邮箱："
 	aboutCopyFailed              = "复制失败："
 	aboutOpenFailed              = "打开浏览器失败："
+	// —— AB-04 捐赠 ——
+	aboutDonateContext      = "捐赠"
+	aboutDonateMultiFormat  = "%d 个渠道 >"
+	aboutDonateTooNarrow    = "终端太窄，无法显示二维码（需 ≥%d 列）"
+	aboutDonateFallback     = "二维码内容："
+	aboutDonateScanHint     = "* 用另一台设备扫码"
+	aboutDonateCopied       = "* 已复制到剪贴板"
+	aboutMissingOpenURL     = "* 未找到 termux-open-url"
+	aboutCurrentDonateValue = "当前内容："
 
-	// aboutKindCopy/aboutKindOpen 是外部命令结果消息的类型标记。
-	aboutKindCopy = "copy"
-	aboutKindOpen = "open"
+	// aboutKind* 是外部命令结果消息的类型标记。
+	aboutKindCopy       = "copy"
+	aboutKindOpen       = "open"
+	aboutKindURL        = "donate-url"
+	aboutKindImage      = "donate-image"
+	aboutKindDonateText = "donate-text"
 
 	// —— 附加包提示 ——
 	packMissingPrefix         = "缺少 "
@@ -137,8 +151,14 @@ var (
 	settingsHints       = []ui.Hint{{Keys: "←→", Desc: "切换"}, {Keys: "esc", Desc: "返回"}}
 	aboutHints          = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "⏎", Desc: "操作"}, {Keys: "esc", Desc: "返回"}}
 	aboutComponentHints = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "esc", Desc: "返回"}}
-	alertHints          = []ui.Hint{{Keys: "⏎/esc", Desc: "确定"}}
-	packManagerHints    = []ui.Hint{
+	aboutDonateHints    = []ui.Hint{
+		{Keys: "↑↓", Desc: "选择"},
+		{Keys: "⏎", Desc: "执行"},
+		{Keys: "esc", Desc: "返回"},
+	}
+	aboutDonateQRHints = []ui.Hint{{Keys: "esc", Desc: "返回"}}
+	alertHints         = []ui.Hint{{Keys: "⏎/esc", Desc: "确定"}}
+	packManagerHints   = []ui.Hint{
 		{Keys: "↑↓", Desc: "移动"},
 		{Keys: "⏎", Desc: "切换启用/停用"},
 		{Keys: "d", Desc: "删除"},

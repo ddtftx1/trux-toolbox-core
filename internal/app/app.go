@@ -612,6 +612,37 @@ func wrapText(text string, width int) []string {
 	return out
 }
 
+// renderStyledNotice 把提示按宽度折行后覆盖到 lines 底部（最多 4 行）；
+// 用于模块内失败原因/回退原文等必须可见的屏内提示（PN-08/AB-04）。
+func renderStyledNotice(lines []string, width, height int, notice string, isErr bool) []string {
+	if notice == "" || height <= 0 {
+		return lines
+	}
+	wrapped := wrapText(ui.Sanitize(notice), width)
+	const maxNoticeLines = 4
+	if len(wrapped) > maxNoticeLines {
+		wrapped = wrapped[len(wrapped)-maxNoticeLines:]
+	}
+	lines = fitHeight(lines, height)
+	start := height - len(wrapped)
+	if start < 0 {
+		start = 0
+		wrapped = wrapped[height:]
+	}
+	for i, text := range wrapped {
+		row := start + i
+		if row >= height {
+			break
+		}
+		if isErr {
+			lines[row] = styleError.Render(text)
+		} else {
+			lines[row] = ui.FaintText(text)
+		}
+	}
+	return lines
+}
+
 // refreshPacks 重新扫描附加包：刷新一级独立栏目（extra_menu）、文件管理器
 // 「扩展…」列表、附加包管理数据与跳过原因，并重新读取启停状态（PK-08/PK-20/PN-05）。
 func (m *Model) refreshPacks() {

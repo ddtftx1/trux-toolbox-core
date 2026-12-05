@@ -267,7 +267,7 @@ func TestMenuDisabledNarrowKeepsReasonForEnter(t *testing.T) {
 
 func TestAboutNarrowLayoutAndScroll(t *testing.T) {
 	t.Parallel()
-	a := newAboutModel("0.1.0", []string{"bad\x1b[2Jpack"})
+	a := newAboutModel("0.1.0", []string{"bad\x1b[2Jpack"}, t.TempDir(), t.TempDir())
 	a.width, a.height = 45, 10
 	a.cursor = 7
 
@@ -318,7 +318,7 @@ func TestAboutNarrowLayoutAndScroll(t *testing.T) {
 
 func TestAboutFeedbackStartsTickAfterSuccess(t *testing.T) {
 	t.Parallel()
-	a := newAboutModel("0.1.0", nil)
+	a := newAboutModel("0.1.0", nil, t.TempDir(), t.TempDir())
 	a.width, a.height = 80, 24
 
 	updated, cmd := a.Update(aboutDoneMsg{kind: aboutKindCopy})

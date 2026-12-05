@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"io"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ddtftx1/trux-toolbox-core/internal/about"
+	"github.com/ddtftx1/trux-toolbox-core/internal/donate"
 	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
 	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
 )
@@ -29,6 +31,22 @@ const (
 	aboutComponentNameWidth    = 26
 	aboutComponentVersionWidth = 14
 	aboutComponentLicenseWidth = 24
+	// aboutDonateQRMinWidth 是二维码可用的最小终端宽度（AB-04）。
+	aboutDonateQRMinWidth = 37
+)
+
+// aboutNewCommand/aboutRunCommand 构造外部命令；测试可替换以捕获 argv/stdin。
+var (
+	aboutNewCommand = func(ctx context.Context, path string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, path, args...)
+	}
+	aboutRunCommand = func(ctx context.Context, path string, stdin io.Reader) error {
+		cmd := exec.CommandContext(ctx, path)
+		if stdin != nil {
+			cmd.Stdin = stdin
+		}
+		return cmd.Run()
+	}
 )
 
 // aboutField 是「关于」页的一行。
@@ -50,6 +68,16 @@ type aboutModel struct {
 	sub        bool
 	compCursor int
 
+	// AB-04 捐赠子菜单状态。
+	donateChannels  []donate.Resolved
+	donateIntro     string
+	donateSub       bool
+	donateCursor    int
+	donateQR        bool
+	donateQRCode    []string
+	donateNotice    string
+	donateNoticeErr bool
+
 	feedback    string
 	feedbackSeq int
 	alert       string
@@ -69,15 +97,23 @@ type aboutDoneMsg struct {
 	kind string
 }
 
-// newAboutModel 创建关于页。
-func newAboutModel(version string, scanErrors []string) *aboutModel {
-	return &aboutModel{
+// newAboutModel 创建关于页；homeDir/shareDir 用于加载 AB-04 捐赠配置
+// （home 覆盖优先，shareDir 为 $PREFIX/share/trux-toolbox/donate）。
+func newAboutModel(version string, scanErrors []string, homeDir, shareDir string) *aboutModel {
+	m := &aboutModel{
 		width:      defaultWidth,
 		height:     defaultHeight,
 		version:    version,
 		scanErrors: scanErrors,
 		lookPath:   executil.LookPath,
 	}
+	if cfg, err := donate.Load(homeDir, shareDir); err == nil && cfg != nil {
+		if channels := cfg.Resolve(homeDir, shareDir); len(channels) > 0 {
+			m.donateChannels = channels
+			m.donateIntro = ui.Sanitize(cfg.Intro)
+		}
+	}
+	return m
 }
 
 // Init 不启动后台命令。
@@ -85,9 +121,9 @@ func (m *aboutModel) Init() tea.Cmd {
 	return nil
 }
 
-// fields 返回 AB-01 固定顺序的字段。
+// fields 返回 AB-01 固定顺序的字段；AB-04 捐赠行仅在有合法渠道时插入。
 func (m *aboutModel) fields() []aboutField {
-	return []aboutField{
+	fields := []aboutField{
 		{label: aboutFieldProject, value: func() string { return about.AppName }},
 		{label: aboutFieldVersion, value: func() string { return "v" + m.version }},
 		{label: aboutFieldAuthor, value: func() string { return about.Author }},
@@ -95,8 +131,24 @@ func (m *aboutModel) fields() []aboutField {
 		{label: aboutFieldEmail, value: func() string { return about.Email }, action: aboutActionCopy},
 		{label: aboutFieldLicense, value: func() string { return about.License }},
 		{label: aboutFieldComponents, value: func() string { return ">" }, action: aboutActionEnter},
-		{label: aboutFieldThanks, value: func() string { return aboutThanksEmpty }},
 	}
+	if len(m.donateChannels) > 0 {
+		fields = append(fields, aboutField{
+			label:  aboutFieldDonate,
+			value:  m.donateValue,
+			action: aboutActionEnter,
+		})
+	}
+	fields = append(fields, aboutField{label: aboutFieldThanks, value: func() string { return aboutThanksEmpty }})
+	return fields
+}
+
+// donateValue 返回捐赠字段的值列：单渠道=渠道名，多渠道=`N 个渠道 >`。
+func (m *aboutModel) donateValue() string {
+	if len(m.donateChannels) == 1 {
+		return m.donateChannels[0].Name
+	}
+	return fmt.Sprintf(aboutDonateMultiFormat, len(m.donateChannels))
 }
 
 // fieldLabels 返回字段名顺序（测试 AB-01 用）。
@@ -120,16 +172,19 @@ func (m *aboutModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case aboutDoneMsg:
 		if msg.err != nil {
-			if msg.kind == aboutKindOpen {
-				m.alert = fmt.Sprintf("%s%v", aboutOpenFailed, msg.err)
-			} else {
+			if msg.kind == aboutKindCopy || msg.kind == aboutKindDonateText {
 				m.alert = fmt.Sprintf("%s%v", aboutCopyFailed, msg.err)
+			} else {
+				m.alert = fmt.Sprintf("%s%v", aboutOpenFailed, msg.err)
 			}
 			return m, nil
 		}
-		if msg.kind == aboutKindCopy {
+		if msg.kind == aboutKindCopy || msg.kind == aboutKindDonateText {
 			// 反馈在命令成功之后才开始计时，避免命令耗时超过 TTL 时反馈永不清除。
 			m.feedback = aboutCopied
+			if msg.kind == aboutKindDonateText {
+				m.feedback = aboutDonateCopied
+			}
 			m.feedbackSeq++
 			seq := m.feedbackSeq
 			return m, tea.Tick(aboutFeedbackTTL, func(time.Time) tea.Msg {
@@ -150,6 +205,9 @@ func (m *aboutModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.alert = ""
 		}
 		return m, nil
+	}
+	if m.donateSub {
+		return m.handleDonateKey(key)
 	}
 	if m.sub {
 		switch key {
@@ -195,10 +253,156 @@ func (m *aboutModel) activate(index int) (tea.Model, tea.Cmd) {
 	case aboutActionCopy:
 		return m.copyEmail()
 	case aboutActionEnter:
+		if fields[index].label == aboutFieldDonate {
+			if len(m.donateChannels) == 0 {
+				return m, nil
+			}
+			m.donateSub = true
+			m.donateCursor = 0
+			m.donateQR = false
+			m.donateQRCode = nil
+			m.donateNotice = ""
+			m.donateNoticeErr = false
+			return m, nil
+		}
 		m.sub = true
 		m.compCursor = 0
 		return m, nil
 	}
+	return m, nil
+}
+
+// handleDonateKey 处理捐赠子菜单：QR 显示时 Esc 回子菜单，其余按键忽略；
+// 子菜单内 ↑↓ 选择、Enter 执行、Esc 回关于页（AB-04）。
+func (m *aboutModel) handleDonateKey(key string) (tea.Model, tea.Cmd) {
+	if m.donateQR {
+		if key == "esc" {
+			m.donateQR = false
+			m.donateQRCode = nil
+		}
+		return m, nil
+	}
+	switch key {
+	case "up":
+		if m.donateCursor > 0 {
+			m.donateCursor--
+		}
+	case "down":
+		if m.donateCursor < len(m.donateChannels)-1 {
+			m.donateCursor++
+		}
+	case "enter":
+		return m.activateDonate(m.donateCursor)
+	case "esc":
+		m.donateSub = false
+		m.donateNotice = ""
+		m.donateNoticeErr = false
+	}
+	return m, nil
+}
+
+// activateDonate 按渠道 Kind 执行动作（AB-04）。
+func (m *aboutModel) activateDonate(index int) (tea.Model, tea.Cmd) {
+	if index < 0 || index >= len(m.donateChannels) {
+		return m, nil
+	}
+	channel := m.donateChannels[index]
+	switch channel.Kind {
+	case donate.KindURL:
+		return m.openDonateURL(channel.Value)
+	case donate.KindText:
+		return m.copyDonateText(channel.Value)
+	case donate.KindImage:
+		return m.openDonateImage(channel.Value)
+	case donate.KindQR:
+		return m.showDonateQR(channel.Value)
+	}
+	return m, nil
+}
+
+// donateMissingAlert 复用关于页的 termux-api 缺失全屏提示（A-11）。
+func donateMissingAlert(missing, value string) string {
+	lines := []string{missing, aboutInstallAPI}
+	if strings.TrimSpace(value) != "" {
+		lines = append(lines, aboutCurrentDonateValue+value)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// openDonateURL 用 termux-open-url 打开链接（AB-04）。
+func (m *aboutModel) openDonateURL(value string) (tea.Model, tea.Cmd) {
+	binary, err := m.lookPath("termux-open-url")
+	if err != nil {
+		m.alert = donateMissingAlert(aboutMissingOpenURL, value)
+		return m, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), aboutCommandTimeout)
+	cmd := aboutNewCommand(ctx, binary, value)
+	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+		cancel()
+		return aboutDoneMsg{err: err, kind: aboutKindURL}
+	})
+}
+
+// openDonateImage 用 termux-open 打开已解析的图片绝对路径（AB-04）。
+func (m *aboutModel) openDonateImage(path string) (tea.Model, tea.Cmd) {
+	binary, err := m.lookPath("termux-open")
+	if err != nil {
+		m.alert = donateMissingAlert(aboutMissingOpen, path)
+		return m, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), aboutCommandTimeout)
+	cmd := aboutNewCommand(ctx, binary, path)
+	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+		cancel()
+		return aboutDoneMsg{err: err, kind: aboutKindImage}
+	})
+}
+
+// copyDonateText 通过 stdin 把文本交给 termux-clipboard-set（AB-04）。
+func (m *aboutModel) copyDonateText(value string) (tea.Model, tea.Cmd) {
+	binary, err := m.lookPath("termux-clipboard-set")
+	if err != nil {
+		m.alert = donateMissingAlert(aboutMissingCopy, value)
+		return m, nil
+	}
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), aboutCommandTimeout)
+		defer cancel()
+		if err := aboutRunCommand(ctx, binary, strings.NewReader(value)); err != nil {
+			return aboutDoneMsg{err: err, kind: aboutKindDonateText}
+		}
+		return aboutDoneMsg{kind: aboutKindDonateText}
+	}
+}
+
+// showDonateQR 在终端内渲染二维码；终端过窄提示、超长/错误回退显示 value 原文。
+func (m *aboutModel) showDonateQR(value string) (tea.Model, tea.Cmd) {
+	m.donateNotice = ""
+	m.donateNoticeErr = false
+	if m.width < aboutDonateQRMinWidth {
+		m.donateNotice = fmt.Sprintf(aboutDonateTooNarrow, aboutDonateQRMinWidth)
+		return m, nil
+	}
+	rendered, err := donate.RenderQR(value)
+	if err != nil {
+		// 超长/编码失败：不渲染，回退显示 value 原文供复制（AB-04）。
+		m.donateNotice = aboutDonateFallback + value
+		return m, nil
+	}
+	lines := strings.Split(rendered, "\n")
+	maxWidth := 0
+	for _, line := range lines {
+		if width := ui.Width(line); width > maxWidth {
+			maxWidth = width
+		}
+	}
+	if maxWidth > m.width {
+		m.donateNotice = fmt.Sprintf(aboutDonateTooNarrow, maxWidth)
+		return m, nil
+	}
+	m.donateQRCode = lines
+	m.donateQR = true
 	return m, nil
 }
 
@@ -254,9 +458,14 @@ func (m *aboutModel) View() string {
 		return ""
 	}
 	var lines []string
-	if m.sub {
+	switch {
+	case m.donateSub && m.donateQR:
+		lines = m.donateQRLines(m.width, m.height)
+	case m.donateSub:
+		lines = m.donateLines(m.width, m.height)
+	case m.sub:
 		lines = m.componentLines(m.width, m.height)
-	} else {
+	default:
 		lines = m.mainLines(m.width, m.height)
 	}
 	lines = fitHeight(lines, m.height)
@@ -320,6 +529,56 @@ func (m *aboutModel) mainLines(width, height int) []string {
 		lines = append(lines, text)
 	}
 	return lines
+}
+
+// donateLines 渲染捐赠子菜单：intro 灰字（换行）、渠道行 `名称  note`、
+// 底部通知/回退原文（终端太窄、二维码超长等，AB-04）。
+func (m *aboutModel) donateLines(width, height int) []string {
+	lines := make([]string, 0, height)
+	if m.donateIntro != "" {
+		for _, line := range ui.Wrap(m.donateIntro, width) {
+			lines = append(lines, ui.FaintText(line))
+		}
+		lines = append(lines, "")
+	}
+	introLines := len(lines)
+	avail := height - introLines
+	if avail < 0 {
+		avail = 0
+	}
+	total := len(m.donateChannels)
+	start := scrollStart(total, avail, m.donateCursor)
+	for i := start; i < total && len(lines) < height; i++ {
+		channel := m.donateChannels[i]
+		text := ui.Sanitize(channel.Name)
+		if note := strings.TrimSpace(channel.Note); note != "" {
+			text += "  " + ui.Sanitize(note)
+		}
+		text = ui.TruncateEllipsis(text, width)
+		if i == m.donateCursor {
+			text = styleSelected.Render(text)
+		}
+		lines = append(lines, text)
+	}
+	lines = fitHeight(lines, height)
+	if m.donateNotice != "" {
+		lines = renderStyledNotice(lines, width, height, m.donateNotice, m.donateNoticeErr)
+	}
+	return lines
+}
+
+// donateQRLines 渲染终端内二维码（垂直半块）与扫码提示；宽度不足时不截断。
+func (m *aboutModel) donateQRLines(width, height int) []string {
+	if width < aboutDonateQRMinWidth {
+		return fitHeight([]string{ui.TruncateEllipsis(
+			fmt.Sprintf(aboutDonateTooNarrow, aboutDonateQRMinWidth), width)}, height)
+	}
+	lines := make([]string, 0, height)
+	for _, line := range m.donateQRCode {
+		lines = append(lines, ui.CenterLine(line, width))
+	}
+	lines = append(lines, ui.FaintText(ui.TruncateEllipsis(aboutDonateScanHint, width)))
+	return fitHeight(lines, height)
 }
 
 // componentLines 渲染第三方组件列表：窄屏每项两行（名称/版本 + 许可证/备注折行），
@@ -404,6 +663,9 @@ func scrollStart(total, height, cursor int) int {
 
 // Context 返回顶栏右侧上下文。
 func (m *aboutModel) Context() string {
+	if m.donateSub {
+		return aboutDonateContext
+	}
 	if m.sub {
 		return menuAbout + aboutComponentsContextSuffix
 	}
@@ -416,7 +678,17 @@ func (m *aboutModel) Hints() []ui.Hint {
 		return alertHints
 	}
 	if m.feedback != "" {
+		if m.feedback == aboutDonateCopied {
+			// AB-04 文案本身带 `* ` 前缀，不再叠加 ✓。
+			return []ui.Hint{{Keys: "", Desc: ui.Sanitize(m.feedback)}}
+		}
 		return []ui.Hint{{Keys: aboutFeedbackKey, Desc: ui.Sanitize(m.feedback)}}
+	}
+	if m.donateSub {
+		if m.donateQR {
+			return aboutDonateQRHints
+		}
+		return aboutDonateHints
 	}
 	if m.sub {
 		return aboutComponentHints

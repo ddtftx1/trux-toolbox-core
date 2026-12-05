@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -22,6 +23,18 @@ import (
 
 // lookPath 是 Termux 安全的可执行文件查找（避免 faccessat2 触发 SIGSYS）。
 var lookPath = executil.LookPath
+
+// defaultTermuxPrefix 是 PREFIX 缺失时的 Termux 默认前缀（与打包路径一致）。
+const defaultTermuxPrefix = "/data/data/com.termux/files/usr"
+
+// donateShareDir 返回随 deb 安装的 donate 目录（AB-04 第二优先级）。
+func donateShareDir() string {
+	prefix := os.Getenv("PREFIX")
+	if prefix == "" {
+		prefix = defaultTermuxPrefix
+	}
+	return filepath.Join(prefix, "share", "trux-toolbox", "donate")
+}
 
 // newVFModule/newXDModule 是融合模块构造入口；测试可替换以检查注入的
 // 启用包列表（HashPacks / ArchivePacks，PK-23）。
@@ -138,7 +151,7 @@ func (m Model) createModule(key string) (ui.Module, bool, string) {
 			LookPath:  lookPath,
 		}), true, ""
 	case moduleAbout:
-		return newAboutModel(m.version, m.scanErrors), true, ""
+		return newAboutModel(m.version, m.scanErrors, home, donateShareDir()), true, ""
 	default:
 		return nil, false, ""
 	}

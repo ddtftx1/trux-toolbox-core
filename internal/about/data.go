@@ -20,4 +20,7 @@ var Components = []Component{
 	{Name: "UnRAR", Version: "外部命令", License: "unRAR restriction", Note: "仅解压，不可用于压缩"},
 	{Name: "mpv", Version: "外部命令", License: "GPL-2.0+", Note: "附加包使用，非主包依赖"},
 	{Name: "FFmpeg", Version: "外部命令", License: "LGPL/GPL", Note: "附加包使用，非主包依赖"},
+	{Name: "mdp/qrterminal", Version: "v3.2.1", License: "MIT", Note: "AB-04 终端内二维码渲染（半块字符）"},
+	{Name: "rsc.io/qr", Version: "v0.2.0", License: "BSD-3-Clause", Note: "qrterminal 依赖的二维码编码库"},
+	{Name: "golang.org/x/term", Version: "v0.13.0", License: "BSD-3-Clause", Note: "qrterminal 依赖的终端库"},
 }
