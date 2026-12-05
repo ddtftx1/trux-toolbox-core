@@ -333,7 +333,9 @@
     - `value` 是**二维码的原始内容**（如 `wxp://...`），不是图片路径
     - 编码：`github.com/mdp/qrterminal/v3`（v3.2.1，要求 Go ≥1.20；**禁止用 v4**，它要求 Go ≥1.25 而主包是 1.22），纠错 **L**（矩阵最小）
     - 渲染：**垂直半块，每字符 = 2×1 模块**（上下两个模块），字符集严格限定 `␠ ▀ ▄ █` 四个
-    - 尺寸：33 模块 + 4 模块静区 = 41 → **37 字符宽 × 19 行**（静区取 4）
+    - 尺寸：**29 模块**（payload 53 字节 → version 3）+ 左右各 4 模块静区 = **37 字符宽 × 19 行**
+      （换算：模块数 + 2×静区 = 29+8 = 37；行数 = 37/2 向上取整 = 19）
+    - payload 越长 version 越大：表格里 37×19 是**当前微信收款码**（53 字节）的实测值，不是固定值
     - 静区：上下左右各 **4 模块**，缺一不可
     - 反色：**默认不加 ANSI**（`NO_COLOR`/非 TTY 时必然不加）；终端宽度 < 37 列时提示「终端太窄」而不强行截断
     - 下方一行提示：`* 用另一台设备扫码`
@@ -519,7 +521,14 @@
 - **NG-06** 不用 `Tab` 做焦点切换（用户实测 Termux 侧栏无 Tab）
 - **NG-07** 不做多窗口 / 多标签页
 - **NG-08** 不做网络代理 / 翻墙
-- **NG-09** 除 bubbletea、lipgloss、bubbles、golang.org/x/text 外不引入第三方 Go 依赖；新增须改本文并同步 `Depends`� root / 提权相关
+- **NG-09** 除以下白名单外不引入第三方 Go 依赖；新增须改本文并同步 `Depends`：
+  - `charmbracelet/bubbletea`
+  - `charmbracelet/lipgloss`
+  - `charmbracelet/bubbles`
+  - `golang.org/x/text`
+  - `mdp/qrterminal/v3`（AB-04 捐赠二维码渲染）
+  - `rsc.io/qr`（同上，qrterminal 的编码后端）
+  - `golang.org/x/term`（同上，qrterminal 的终端宽度探测）
 - **NG-03** 主包不含音乐播放、图片浏览、APK 内部解析
 - **NG-04** 不支持「长按」语义（终端拿不到，见 KEYMAP K-G-04）
 - **NG-05** 不存在「必须按字母键才能完成」的路径

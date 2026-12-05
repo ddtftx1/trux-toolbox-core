@@ -1,7 +1,7 @@
 # 实现状态
 
 > 每轮交付必须更新本文件。`[x]` 表示已完成并有测试覆盖；`[ ]` 表示待用户在真机确认。
-> 最后更新：2026-12-05（含审查修复轮、终审与终审收尾）。
+> 最后更新：2026-12-05（含审查修复轮、终审与终审收尾、M10 捐赠入口）。
 
 ## M0 骨架与打包
 - [x] Go 模块与 main 入口（2026-12-05）
@@ -177,5 +177,16 @@
   - 合规：`grep -rn 'content://\|termux-saf' internal/` **零命中**，`SAFFS` 为纯 dumb proxy（V-04a）。
   - 测试：主包 **16 包全绿**（含 `internal/vfs`），插件 **11 包全绿**（含 `saf`/`safpath`/`storageui`）。
   - SAF 六命令实测闭环：`saf-roots` → `saf-list`（size/mtime 真实）→ `saf-read` → `saf-write` → 回读一致 → `saf-rm` 文件+目录。
+
+- [x] **M10 关于页捐赠入口已交付并复核（2026-12-05 23:50）**
+  - 主包 `bc9c9b5` + CI 修复 `202518a`（v2026.12.13）；`internal/donate` 新增 4 文件 + 3 测试文件，`about.go` +296 行。
+  - 合规：`NG-09` 白名单已同步（qrterminal v3.2.1 / rsc.io/qr / x/term）；AB-02 第三方组件清单已含三项。
+  - 测试：`go test ./...` **16 包 ok**（另 2 包无测试文件）。
+  - **复核实测**（复核方执行，非实现方自述）：真实 `donate/donate.json` → `Load` → `Resolve` → `RenderQR` 输出 **37 列 × 19 行**，与 `prompts/testdata/qr-golden-wxp.txt` **逐字符完全一致**；将输出反渲染为 PNG 后 `zbarimg --raw` 解出 `wxp://f2f0K3vmer28NF-_9cz0wK5UGDLGjk_Lydimm_16d0SWPIE`，内容正确。
+  - deb 资源：`$PREFIX/share/trux-toolbox/donate/` 下三个文件已随 v2026.12.13 安装到位。
+  - [ ] 待用户在真机确认：关于页字段顺序与「3 个渠道 >」显示、子菜单三项、终端内二维码**用另一台设备实际扫一次**。
+  - 已知限制：`image` / `text` 动作仅 fake runner 单测，未在真机真正拉起看图器与剪贴板。
+
+- [ ] **FIX-07（文档勘误，本轮已修）**：`SPEC AB-04` 原写「33 模块 + 4 模块静区 = 41 → 37 字符宽」算术自相矛盾；实际 payload 53 字节 → **version 3（29 模块）** + 左右各 4 静区 = 37 列。已在 SPEC 修正并注明「37×19 是当前微信收款码的实测值，随 payload 长度变化」。
 
 - [ ] **FIX-04 遗留**：空根 Enter 未打开管理界面；V-10 大文件（>100MB）确认未实现；主包侧 SAF 写仅 fake 测。详见 `changes/FIX-04-m9-review.md`。
