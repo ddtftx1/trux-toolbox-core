@@ -1,0 +1,12 @@
+# 编译产物与打包输出（scripts/build-deb.sh 每次构建都会重建）
+/build/
+
+# 本地二进制/安装包
+*.deb
+/trux
+/TruxToolbox
+
+# 编辑器与系统杂项
+.DS_Store
+*.swp
+*~

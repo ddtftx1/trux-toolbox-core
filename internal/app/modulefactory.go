@@ -1,0 +1,187 @@
+// modulefactory.go 把主菜单的模块键映射到具体模块实现（接线层）。
+package app
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ddtftx1/trux-toolbox-core/internal/download"
+	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
+	"github.com/ddtftx1/trux-toolbox-core/internal/files"
+	"github.com/ddtftx1/trux-toolbox-core/internal/mirror"
+	"github.com/ddtftx1/trux-toolbox-core/internal/netprobe"
+	"github.com/ddtftx1/trux-toolbox-core/internal/packs"
+	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+	"github.com/ddtftx1/trux-toolbox-core/internal/vf"
+	"github.com/ddtftx1/trux-toolbox-core/internal/xd"
+)
+
+// lookPath 是 Termux 安全的可执行文件查找（避免 faccessat2 触发 SIGSYS）。
+var lookPath = executil.LookPath
+
+// packDoneMsg 是附加包子进程结束后的回调消息。
+type packDoneMsg struct {
+	pkg    packs.Package
+	err    error
+	stdout string
+	stderr string
+	// truncated 表示附加包输出超过捕获上限，错误屏需要提示（PK-05）。
+	truncated bool
+}
+
+// newModule 返回模块实例与需要展示的降级提示。
+// 只有下载模块需要跨菜单保留任务，其余每次重建，
+// 使文件管理回到主目录、网络模块清空上次结果、设置/关于读到最新配置。
+func (m Model) newModule(key string) (ui.Module, bool, string) {
+	if key != moduleDownload {
+		return m.createModule(key)
+	}
+	if cached, ok := m.modules[key]; ok {
+		return cached, true, ""
+	}
+	module, ok, warning := m.createModule(key)
+	if ok {
+		m.modules[key] = module
+	}
+	return module, ok, warning
+}
+
+// createModule 按模块键构造新模块实例；ok=false 表示尚未接入。
+// 第二个返回值是环境降级提示（如取不到 HomeDir），由调用方展示（A-11）。
+func (m Model) createModule(key string) (ui.Module, bool, string) {
+	home, homeErr := os.UserHomeDir()
+	homeWarning := ""
+	if homeErr != nil {
+		homeWarning = noticeHomeDirFailed
+	}
+	picker := files.Options{
+		StartDir:  home,
+		SortStore: fileSortStore{dir: m.configDir},
+		LookPath:  lookPath,
+	}
+	switch key {
+	case moduleFiles:
+		return files.New(files.Options{
+			StartDir:  home,
+			SortStore: fileSortStore{dir: m.configDir},
+			LookPath:  lookPath,
+		}), true, homeWarning
+	case moduleVF:
+		return vf.New(vf.Options{
+			HomeDir:       home,
+			LookPath:      lookPath,
+			PickerOptions: picker,
+		}), true, homeWarning
+	case moduleXD:
+		return xd.New(xd.Options{
+			HomeDir:       home,
+			LookPath:      lookPath,
+			PickerOptions: picker,
+		}), true, homeWarning
+	case moduleMirror:
+		return mirror.New(mirror.Options{
+			Resolver: NewResolver(),
+			HomeDir:  home,
+			Prefix:   os.Getenv("PREFIX"),
+			LookPath: lookPath,
+		}), true, homeWarning
+	case modulePing:
+		return netprobe.NewPing(netprobe.Options{Resolver: NewResolver()}), true, ""
+	case moduleDNS:
+		return netprobe.NewDNS(netprobe.Options{Resolver: NewResolver()}), true, ""
+	case moduleDownload:
+		return download.New(download.Options{Resolver: NewResolver(), HomeDir: home}), true, homeWarning
+	case moduleSettings:
+		return newSettingsModel(m.configDir, m.currentIMEHint()), true, ""
+	case moduleAbout:
+		return newAboutModel(m.version, m.scanErrors), true, ""
+	default:
+		return nil, false, ""
+	}
+}
+
+// currentIMEHint 返回配置文件里的 IME 提示开关（字段缺失视为开）。
+func (m Model) currentIMEHint() bool {
+	if m.configDir == "" {
+		return true
+	}
+	cfg, _ := loadConfig(m.configDir)
+	enabled := cfg.UI.IMEHintEnabled
+	return enabled == nil || *enabled
+}
+
+// runPack 用 tea.ExecProcess 挂起 TUI 执行附加包，结束后回到主菜单（PK-02）。
+func (m Model) runPack(pkg packs.Package) (tea.Model, tea.Cmd) {
+	var stdout, stderr bytes.Buffer
+	cwd, cwdErr := os.Getwd()
+	if cwdErr != nil {
+		m.notice = noticeGetwdFailed
+	} else {
+		m.notice = ""
+	}
+	req := packs.Request{
+		Schema: 1,
+		Op:     "invoke",
+		Argv:   pkg.Args,
+		Env:    map[string]string{"TERM": os.Getenv("TERM")},
+		Cwd:    cwd,
+	}
+	cmd, err := packs.NewCommandWithStderr(context.Background(), pkg, req, &stdout, &stderr)
+	if err != nil {
+		m.notice = noticePackRunFailedPrefix + err.Error()
+		return m, nil
+	}
+	return m, tea.ExecProcess(cmd, func(runErr error) tea.Msg {
+		// 命令结束后必须先 Release：停 manifest 超时定时器、释放 context，
+		// 并取回限长捕获的尾部输出（旧 writer 在未截断时仍可直接读取）。
+		capture := packs.Release(cmd)
+		if capture.Stdout == "" {
+			capture.Stdout = stdout.String()
+		}
+		if capture.Stderr == "" {
+			capture.Stderr = stderr.String()
+		}
+		return packDoneMsg{
+			pkg:       pkg,
+			err:       runErr,
+			stdout:    capture.Stdout,
+			stderr:    capture.Stderr,
+			truncated: capture.StdoutTruncated || capture.StderrTruncated,
+		}
+	})
+}
+
+// applyPackResult 解析附加包结果行：有结果行时以协议响应为准（即使退出码非 0），
+// 只有“非 0 退出且无结果行”才按崩溃展示错误屏 + stderr 尾部（PK-14）。
+func (m *Model) applyPackResult(msg packDoneMsg) {
+	resp, parseErr := packs.ParseResult(msg.stdout)
+	switch {
+	case parseErr == nil:
+		if !resp.OK {
+			m.alert = packAlert(resp.Error, msg.stderr, msg.truncated)
+		}
+	case msg.err != nil:
+		m.alert = packAlert(msg.err.Error(), msg.stderr, msg.truncated)
+	default:
+		m.alert = packAlert(parseErr.Error(), msg.stderr, msg.truncated)
+	}
+}
+
+// packAlert 拼装错误屏文案（含 stderr 尾部 20 行）。
+func packAlert(reason, stderr string, truncated bool) string {
+	lines := []string{packInvokeError, reason}
+	if strings.TrimSpace(reason) == "" {
+		lines = lines[:1]
+	}
+	if truncated {
+		lines = append(lines, packOutputTruncated)
+	}
+	if tail := packs.StderrTail(stderr); strings.TrimSpace(tail) != "" {
+		lines = append(lines, "", tail)
+	}
+	return strings.Join(lines, "\n")
+}

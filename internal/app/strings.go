@@ -1,0 +1,110 @@
+// strings.go 集中 internal/app 面向用户的文案（AGENTS C-04）。
+package app
+
+import "github.com/ddtftx1/trux-toolbox-core/internal/ui"
+
+const (
+	// appTitlePrefix 是顶栏左侧标题前缀（SPEC U-01）。
+	appTitlePrefix = "TruxToolbox v"
+
+	// 主菜单一级栏目（SPEC MM-01）。
+	menuCategoryFiles   = "文件"
+	menuCategoryNetwork = "网络类"
+	menuCategoryTermux  = "Termux 配置"
+	menuCategoryOther   = "其他"
+
+	// 主菜单二级条目（SPEC MM-01 / MM-04：中英文之间不加空格）。
+	menuFileManager    = "文件管理器"
+	menuVerifyFile     = "校验文件"
+	menuUncompressFile = "解压缩文件"
+	menuPing           = "网络Ping"
+	menuDNS            = "网络DNS解析"
+	menuMirror         = "换源"
+	menuDownload       = "下载"
+	menuSettings       = "设置"
+	menuAbout          = "关于"
+	menuQuit           = "退出"
+
+	// unavailablePrefix 是不可用项前缀（SPEC U-04）。
+	unavailablePrefix = "* "
+
+	contextMain    = "主菜单"
+	contextConfirm = "确认"
+	contextAlert   = "提示"
+
+	// imeHintText/imeHintAction 是首次启动输入法提示（SPEC U-06 / BUG-006）。
+	imeHintText   = "建议切换到英文输入法，否则字母快捷键会失效"
+	imeHintAction = "（按 Enter 关闭）"
+
+	quitModalTitle   = "退出 TruxToolbox?"
+	quitModalButtons = "y 确认    n 取消"
+
+	eofRow = "EOF"
+
+	noticeNoConfigDir            = "无法定位配置目录，设置不会保存"
+	noticeConfigSaveFailedPrefix = "配置保存失败: "
+	noticeConfigReadFailedPrefix = "无法读取配置，已使用默认设置: "
+	noticeConfigCorrupt          = "配置文件损坏，已使用默认设置（再次保存时会备份原文件）"
+	noticeModuleMissing          = "该模块尚未接入"
+	noticePackDisabledPrefix     = "不可用: "
+	noticeHomeDirFailed          = "无法定位用户主目录，部分模块可能使用默认目录"
+	noticeGetwdFailed            = "无法获取当前目录，附加包工作目录可能不可用"
+
+	// —— 设置屏（SPEC K-SET）——
+	settingsToggleLabel = "启动时提示切换英文输入法"
+	settingsOn          = "开"
+	settingsOff         = "关"
+	settingsSaved       = "已保存"
+
+	// —— 关于屏（SPEC AB-01）——
+	aboutFieldProject    = "项目名"
+	aboutFieldVersion    = "版本"
+	aboutFieldAuthor     = "作者"
+	aboutFieldHomepage   = "个人主页"
+	aboutFieldEmail      = "反馈邮箱"
+	aboutFieldLicense    = "许可证"
+	aboutFieldComponents = "第三方组件"
+	aboutFieldThanks     = "致谢"
+	aboutThanksEmpty     = "—"
+	aboutActionOpen      = "⏎ 打开"
+	aboutActionCopy      = "⏎ 复制"
+	aboutActionEnter     = "⏎ 进入"
+	aboutCopied          = "已复制到剪贴板"
+	aboutFeedbackKey     = "✓"
+	aboutSkipPrefix      = "* 已跳过 "
+	aboutSkipSuffix      = " 个附加包:"
+	// aboutComponentsHeader 是组件子菜单标题（UnRAR 限制说明必须可见）。
+	aboutComponentsHeader = "第三方组件（UnRAR 仅解压，不可用于压缩）"
+	// aboutComponentsContextSuffix 是组件子菜单的顶栏上下文后缀。
+	aboutComponentsContextSuffix = " / 第三方组件"
+	aboutMissingOpen             = "* 未找到 termux-open"
+	aboutMissingCopy             = "* 未找到 termux-clipboard-set"
+	aboutInstallAPI              = "请安装 Termux:API 应用并执行：pkg install termux-api"
+	aboutCurrentHomepage         = "当前主页："
+	aboutCurrentEmail            = "当前邮箱："
+	aboutCopyFailed              = "复制失败："
+	aboutOpenFailed              = "打开浏览器失败："
+
+	// aboutKindCopy/aboutKindOpen 是外部命令结果消息的类型标记。
+	aboutKindCopy = "copy"
+	aboutKindOpen = "open"
+
+	// —— 附加包提示 ——
+	packMissingPrefix         = "缺少 "
+	packInvokeError           = "附加包执行失败"
+	noticePackRunFailedPrefix = "无法启动附加包: "
+	// packOutputTruncated 提示输出只保留了尾部（PK-05 限长捕获）。
+	packOutputTruncated = "（附加包输出已截断，仅保留尾部）"
+)
+
+// 底栏提示（SPEC U-02）。
+var (
+	mainMenuHints       = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "⏎", Desc: "进入"}, {Keys: "esc", Desc: "退出"}}
+	menuLevelItemHints  = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "⏎", Desc: "执行"}, {Keys: "esc", Desc: "返回"}}
+	imeHintHints        = []ui.Hint{{Keys: "⏎/esc", Desc: "关闭提示"}}
+	quitModalHints      = []ui.Hint{{Keys: "y/⏎", Desc: "确认"}, {Keys: "n/esc", Desc: "取消"}}
+	settingsHints       = []ui.Hint{{Keys: "←→", Desc: "切换"}, {Keys: "esc", Desc: "返回"}}
+	aboutHints          = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "⏎", Desc: "操作"}, {Keys: "esc", Desc: "返回"}}
+	aboutComponentHints = []ui.Hint{{Keys: "↑↓", Desc: "选择"}, {Keys: "esc", Desc: "返回"}}
+	alertHints          = []ui.Hint{{Keys: "⏎/esc", Desc: "确定"}}
+)

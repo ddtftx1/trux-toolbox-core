@@ -1,0 +1,9 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# 读一行请求 JSON（本示例不解析，仅演示协议）。
+# 注意：stdin 只有这一行请求，读完后立即 EOF；示例是非交互的，直接输出结果行。
+read -r req
+printf '示例附加包\n\n'
+printf '收到请求：%s\n\n' "$req"
+# 结果行必须是最后一行
+printf '{"schema":1,"ok":true,"exit":0}\n'
+exit 0

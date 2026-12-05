@@ -1,0 +1,154 @@
+// protocol.go 定义附加包 JSON-over-stdio 的请求/响应结构与结果行解析（PACKAGING 第 4 节）。
+package packs
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// opInvoke 是当前唯一支持的请求操作。
+const opInvoke = "invoke"
+
+const (
+	// maxTrailingScanBytes 限制 decodeTrailingResponse 的向前回退窗口（字节），
+	// 避免超长行上对每个 '{' 都尝试 JSON 解码导致 O(n²)。
+	maxTrailingScanBytes = 64 << 10
+	// maxTrailingCandidates 是一次回退最多尝试的 '{' 个数。
+	maxTrailingCandidates = 16
+	// maxANSITrimRounds 是结果行尾部 ANSI 序列的连续剥离轮数上限。
+	maxANSITrimRounds = 8
+)
+
+// trailingANSIPattern 匹配行尾的 ANSI CSI 序列（例如 \x1b[0m、\x1b[?25l）。
+var trailingANSIPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]$`)
+
+// ErrNoResult 表示附加包退出前没有输出结果行（协议不完整，PK-14）。
+var ErrNoResult = errors.New(noResultText)
+
+// Request 是主包写给附加包 stdin 的一行 JSON（PACKAGING 第 4 节）。
+type Request struct {
+	Schema int               `json:"schema"`
+	Op     string            `json:"op"`
+	Argv   []string          `json:"argv"`
+	Env    map[string]string `json:"env"`
+	Cwd    string            `json:"cwd"`
+}
+
+// Response 是附加包写到 stdout 最后一行的一行 JSON（PACKAGING 第 4 节）。
+type Response struct {
+	Schema int    `json:"schema"`
+	OK     bool   `json:"ok"`
+	Exit   int    `json:"exit"`
+	Error  string `json:"error"`
+}
+
+// normalized 为缺省字段补上协议默认值：schema 固定 1，op 默认 invoke。
+func (r Request) normalized() Request {
+	if r.Schema == 0 {
+		r.Schema = schemaVersion
+	}
+	if r.Op == "" {
+		r.Op = opInvoke
+	}
+	return r
+}
+
+// encodeRequestLine 把请求编码成恰好一行 JSON（含结尾换行）。
+func encodeRequestLine(req Request) ([]byte, error) {
+	encoded, err := json.Marshal(req.normalized())
+	if err != nil {
+		return nil, fmt.Errorf(requestEncodeFailure, err)
+	}
+	return append(encoded, '\n'), nil
+}
+
+// ParseResult 从附加包的整段 stdout 中解析结果 JSON。
+//
+// 按协议结果行必须是输出的最后一行；这里跳过尾部空行，取最后一个非空行解析，
+// 并校验 schema == 1。错误直接返回给调用方展示（PK-05/PK-14）。
+// 结果行尾部的空白与 ANSI reset（例如 \x1b[0m）会被剥离后再解析。
+//
+// 交互式附加包有一个常见情况：先 printf 提示语（没有换行），等用户按回车后再输出
+// 结果行。终端回显会把光标移到下一行，但捕获到的 stdout 里提示语与结果 JSON
+// 落在同一物理行（examples/pack-hello 就是这种写法）。因此严格整行解析失败时，
+// 还会从该行末尾向前找可完整解析的 JSON 对象，兼容这种「提示语 + 结果行」合并。
+func ParseResult(output string) (Response, error) {
+	line := trimResultLine(lastNonEmptyLine(output))
+	if line == "" {
+		return Response{}, ErrNoResult
+	}
+
+	if resp, err := decodeResponse(line); err == nil {
+		return resp, nil
+	} else if resp, ok := decodeTrailingResponse(line); ok {
+		return resp, nil
+	} else {
+		return Response{}, err
+	}
+}
+
+// decodeResponse 严格解码一行结果 JSON 并校验 schema。
+func decodeResponse(line string) (Response, error) {
+	var resp Response
+	if err := json.Unmarshal([]byte(line), &resp); err != nil {
+		return Response{}, fmt.Errorf(badResultLine, err)
+	}
+	if resp.Schema != schemaVersion {
+		return Response{}, fmt.Errorf(badResultSchemaFormat, resp.Schema)
+	}
+	return resp, nil
+}
+
+// trimResultLine 去掉结果行尾部的空白与连续 ANSI CSI 序列（如 \x1b[0m）。
+func trimResultLine(line string) string {
+	for i := 0; i < maxANSITrimRounds; i++ {
+		trimmed := strings.TrimRight(line, " \t\r")
+		loc := trailingANSIPattern.FindStringIndex(trimmed)
+		if loc == nil {
+			return trimmed
+		}
+		line = trimmed[:loc[0]]
+	}
+	return strings.TrimRight(line, " \t\r")
+}
+
+// decodeTrailingResponse 从一行末尾向前尝试有限个 '{' 起的后缀，
+// 兼容「提示语和结果 JSON 在同一行」的附加包。
+//
+// 只扫描行尾 maxTrailingScanBytes 窗口、最多尝试 maxTrailingCandidates 个候选，
+// 避免在超长行（输出上限 4 MiB）上退化成 O(n²)。
+func decodeTrailingResponse(line string) (Response, bool) {
+	start := len(line) - maxTrailingScanBytes
+	if start < 0 {
+		start = 0
+	}
+	attempts := 0
+	for i := len(line) - 1; i >= start; i-- {
+		if line[i] != '{' {
+			continue
+		}
+		if attempts >= maxTrailingCandidates {
+			break
+		}
+		attempts++
+		candidate := strings.TrimRight(line[i:], " \t\r")
+		if resp, err := decodeResponse(candidate); err == nil {
+			return resp, true
+		}
+	}
+	return Response{}, false
+}
+
+// lastNonEmptyLine 返回 output 中最后一个非空行（去掉首尾空白）。
+func lastNonEmptyLine(output string) string {
+	lines := strings.Split(output, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" {
+			return line
+		}
+	}
+	return ""
+}

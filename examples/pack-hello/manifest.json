@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "name": "hello",
+  "display": "示例附加包",
+  "version": "0.1.0",
+  "entry": "bin/hello",
+  "args": [],
+  "timeout_sec": 30,
+  "order": 100,
+  "requires": []
+}

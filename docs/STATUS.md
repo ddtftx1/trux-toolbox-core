@@ -1,0 +1,120 @@
+# 实现状态
+
+> 每轮交付必须更新本文件。`[x]` 表示已完成并有测试覆盖；`[ ]` 表示待用户在真机确认。
+> 最后更新：2026-12-05（含审查修复轮、终审与终审收尾）。
+
+## M0 骨架与打包
+- [x] Go 模块与 main 入口（2026-12-05）
+- [x] 三段式布局（顶栏/内容/底栏）（2026-12-05）
+- [x] ui.Width 宽字符宽度（2026-12-05）
+- [x] ui.FitHints 窄屏丢弃（2026-12-05）
+- [x] 主菜单导航 + 占位屏（2026-12-05）
+- [x] 退出确认弹窗（2026-12-05）
+- [x] 首次启动 IME 提示（2026-12-05）
+- [x] internal/app/netresolver.go + 测试（2026-12-05；真机 DNS 查询成功）
+- [x] scripts/build-deb.sh（2026-12-05）
+- [x] GitHub Actions workflow（2026-12-05；尚未在 GitHub 实跑）
+- [x] deb 真机安装验证（2026-12-05：`apt install` 成功，`TruxToolbox`/`trux --version` 均为 v0.1.0）
+
+## M1 文件管理器
+- [x] 数据层：DirEntry/ReadDir/图标/大小/时间/权限/数字 uid:gid（2026-12-05）
+- [x] 列表：`../`、EOF 灰显不可选、三档宽度、中文按显示宽度对齐（2026-12-05）
+- [x] 导航：目录进入定位 `../`、`Esc` 逐级/根目录回主菜单（2026-12-05）
+- [x] Enter 分流：文本编辑 / 归档解压 / 网页预览 / 其他 `termux-open`（2026-12-05）
+- [x] 多选 + 行内标记（2026-12-05）
+- [x] 双击空格详情（250ms tea.Tick，多选模式立即标记）（2026-12-05）
+- [x] 复制/剪切/粘贴（EXDEV 降级、冲突三选+全部应用、进度、可中断）（2026-12-05）
+- [x] 删除二次确认含条目数；新建文件/目录；非法名拒绝（2026-12-05）
+- [x] 详情页：目录扫描进度/中断、SHA-256 校验、重命名（2026-12-05）
+- [x] 排序屏（4 字段×2 方向，持久化到 `files.sort`）（2026-12-05）
+- [x] 位置屏（未授权存储分支、`~` 展开、非法路径）（2026-12-05）
+- [ ] 真机 14 条手测：列表/中文/详情/zip/7z/预览已实测，其余（跨挂载点剪切、删除计数、排序重启持久化等）待用户逐条确认
+
+## M2 归档与预览
+- [x] `internal/archive`：DetectFormat / zip 原生（GBK、zip slip、zip bomb）/ 7zz / unrar / tar.gz（2026-12-05）
+- [x] `archive.List` 条目枚举（解压前冲突扫描）（2026-12-05）
+- [x] 解压弹窗、覆盖确认、进度/日志、Ctrl+C 中断、缺工具提示（2026-12-05）
+- [x] 预览服务器：127.0.0.1、端口重试 10 次、日志环形 100 行、关闭/继续、termux-open、Shutdown（2026-12-05）
+- [x] `$EDITOR`/nano 调用与缺失提示、返回后刷新列表（2026-12-05）
+- [ ] 真机 10 条手测：zip/7z 解压、冲突覆盖、预览与端口释放已实测；rar/tar.gz、编辑 nano、中断保留待确认
+
+## M3 换源
+- [x] 8 个目标与可用性原因（未安装 / 无配置文件）（2026-12-05）
+- [x] TCP 并发测速（4 次均值、并发上限 8、进度、可中断）（2026-12-05）
+- [x] 自动排序（可用→延迟升序→超时→不可用）（2026-12-05）
+- [x] 写入前备份、全局保留 5 份、回滚前再备份（2026-12-05）
+- [x] apt 行改写（保留 suite/component）、其他包管理器键改写、go env（2026-12-05）
+- [x] 最后同步时间（Release Date / Last-Modified，5 分钟缓存）（2026-12-05）
+- [x] 三屏 UI + 二次确认 + 不自动执行 pkg update（2026-12-05）
+- [ ] 真机 11 条手测（会修改用户 apt 源，未擅自执行）
+- 备注：MR-09 字面「只换 scheme+host」会让真实镜像 404；实现为保留 suite/component 并映射到镜像实际 Termux 路径（详见交付报告）
+
+## M4 网络与下载
+- [x] Ping：手写 ICMP + TCP 自动回退并显示原因、选项区、min/avg/max/mdev、丢包、Ctrl+C（2026-12-05）
+- [x] DNS：A/AAAA/MX/TXT/NS/CNAME/SRV/SOA、UDP/TCP/DoH、TC→TCP、TTL（2026-12-05）
+- [x] 下载引擎：HEAD、Range 续传、4 段并发、ETag 校验、重试退避、`.truxpart`→rename、暂停/恢复（2026-12-05）
+- [x] 下载 UI：任务列表、默认展开日志、按钮栏、日志全屏、未授权存储回退提示（2026-12-05）
+- [x] 真机冒烟：Ping 223.5.5.5 走 TCP 并显示 `Operation not permitted`；DNS A 查询成功
+- [ ] 真机 12 条手测（下载 50MB/暂停续传/Ctrl+C 保留等）待用户确认
+
+## M5 附加包与关于/设置
+- [x] manifest 扫描校验（schema/name/entry 逃逸/可执行/requires）与 ScanError 可见（2026-12-05）
+- [x] 附加包调用协议（JSON over stdio、超时 SIGTERM/SIGKILL、结果行、stderr 尾部）（2026-12-05）
+- [x] 示例包 `examples/pack-hello`（2026-12-05）
+- [x] 主菜单追加（设置在之前、order/name 排序、不可用 `*` + 原因）（2026-12-05）
+- [x] 关于页 8 字段顺序、组件子菜单、打开主页/复制邮箱、缺失 termux-api 降级（2026-12-05）
+- [x] 设置屏 IME 提示开关（持久化，字段名不变）（2026-12-05）
+- [x] 真机冒烟：示例附加包出现在「设置」前，调用成功并正常返回 TUI；复制邮箱显示「已复制到剪贴板」
+- [ ] 关于页打开浏览器、9 条 M5 手测的剩余项待用户确认
+
+## 缺陷修复（bugs/）
+- [x] BUG-001 新增 `.gitignore`，`build/` 不再进 git（2026-12-05）
+- [x] BUG-002 workflow_dispatch 版本号回退 `0.0.0-dev.<run>`；build-deb.sh 早期校验数字开头（2026-12-05）
+- [x] BUG-003 配置读-改-写并保留未知字段（含回归测试）（2026-12-05）
+- [x] BUG-004 `ui.Wrap` 在 width<2 时不再溢出（含测试）（2026-12-05）
+- [x] BUG-005 根模型按键处理改为指针接收者（含 Close 生命周期测试）（2026-12-05）
+- [x] BUG-006 首次提示拆成两行，`Enter` 不再被拆成 `En/ter`（2026-12-05）
+- [ ] BUG-007 主菜单 EOF 口径待用户在 `docs/SPEC.md` 裁决；当前行为：菜单无 EOF、文件列表有 EOF（2026-12-05）
+- [x] BUG-008 顶栏极窄屏物理硬截断行为不变，新增锁定测试（2026-12-05）
+- [x] BUG-009 `configDirWith`/`newWithConfigDir` 注入路径，app 测试不再用 `t.Setenv`，可并行/乱序（2026-12-05）
+
+## 工程备注
+- Termux/Android seccomp 会因 `faccessat2` 对 Go `exec.LookPath` 直接 `SIGSYS` 杀进程；
+  已新增 `internal/executil.LookPath` 并全局替换，所有 `exec.Command*` 只传解析后的绝对路径（2026-12-05）。
+- `go test -race` 在本机内核报 `ThreadSanitizer: unsupported VMA range`（环境限制，非代码失败）；
+  CI 应保留 race 检查。2026-12-05
+
+## 2026-12-05 审查修复轮（P1/P2 修复 + 终审）
+
+> 背景：跨包安全与健壮性审查（P1/P2/P3）由多个 agent 修复后，本轮做只读终审并更新本文件。
+> 只读抽查了修复后的代码（非仅看测试名），并跑全量工具链。
+
+- [x] **已修复类别（按类，不逐条列 40 项）**
+  - 注入 / 终端安全：新增 `ui.Sanitize`/`SanitizeLines` 统一净化 app 顶栏/菜单/alert、files 文件名/日志/错误、DNS 结果、preview 日志与请求路径、packs 输出/display；preview 禁止目录列表并拒绝越界符号链接；packs 输出限长（4 MiB）+ `Release` 生命周期 + 结果行尾部 ANSI 剥离。
+  - ANSI / 布局：根模型不再对模块 `View` 做宽度截断；about/buttonbar 改为「先截断后着色」；download 归一化跳过着色行；packs 结果行兼容 ANSI。
+  - 文件操作 / 路径：覆盖粘贴改「同目录临时名 + 提交（失败/取消恢复旧目标）」；EXDEV 剪切源删除失败不再删目标副本；位置屏与输入路径用 `Stat` 跟随符号链接（Termux storage）；zip 解压拒绝「预置符号链接组件」；zip 4GB 超限二次确认后可解压（`AllowOverLimit`）；`archive.ListEntries` 提供结构化目录语义；外部工具解压设置独立进程组 + 组杀 + `WaitDelay`。
+  - 网络：Ping 终止事件必达（不再与 `ctx.Done()` 竞争）并区分取消/中断；DNS 查询 ctx 取消可打断 Read、事务 ID/QR 校验、拒绝杂散应答；DoH 与自定义服务器改走注入 resolver（C-05 / ENV E-04）。
+  - 下载：meta 缺失或 part 超大的临时候选不再被信任；Dest 在引擎内预约，避免任务互抢临时文件；禁用 HTTP 自动解压（保持原始字节）；完成前校验落盘大小；Model 单 waiter 轮询 + `Resume` + `Close`（暂停保留续传）。
+  - 换源：非 Termux 源行不改写并给 warning（不写坏第三方源）；回滚先快照选中备份（防 5 份轮转把正在回滚的最旧一份删掉），暂存 + 撤销栈回滚；busy 状态与 `Close` 取消。
+  - 附加包：entry 实体路径复核（防符号链接逃逸包目录）、重复 name 进 ScanError、manifest ≤ 1 MiB、`timeout_sec` 1..3600 夹取、输出 4 MiB 限长、`NewCommand`/`Release` 定时器与 context 释放。
+  - 其他：详情 nil 守卫、panic 隔离、C-04 文案集中；CI 增加 gofmt / vet / race 步骤。
+
+- [x] **终审验收（2026-12-05，本机；默认环境 + 强制颜色双跑）**
+  - `gofmt -l .` 空；`go vet ./...` 空；`go build ./...` 通过；`/tmp/statbin/staticcheck ./...` 空。
+  - 默认环境 `go test -count=1 ./...` 全绿（10 包）。
+  - 强制颜色 `env -u NO_COLOR CLICOLOR_FORCE=1 TERM=xterm-256color go test -count=1 ./...` **全绿（10 包）**；
+    `go test ./internal/mirror` 在强制颜色下亦全绿（含 `TestMirrorColorModeKeepsNoticeAndProgress` 子进程断言）。
+
+- [x] **终审残余（收尾轮已解决，2026-12-05）**
+  - `internal/mirror` 着色行二次截断已修：`baseLines` 对含 ANSI 的行不再做 `ui.Truncate`，可见宽度由各 render 函数在纯文本阶段保证；`renderRow`/`renderNotice` 已接 `ui.Sanitize`，`overlayConfirm` 内容先净化再入框。新增彩色模式子进程测试（`TestMirrorColorModeKeepsNoticeAndProgress`/`TestMirrorColorModeChild`，断言真彩色下 notice/进度尾部字符完整、无被切断的 ANSI、行宽不超限）与 `TestModelSanitizesExternalText`（notice/备份 TargetID/确认框净化）。
+  - 4 个颜色模式误报测试已改为「剥掉完整 SGR 后再断言/量宽」：`app.TestAboutNarrowLayoutAndScroll`、`netprobe.TestDNSViewSanitizesNetworkText`、`netprobe.TestPingViewSanitizesHostAndError`、`ui.TestButtonBarViewWidth`；强制颜色下逐个复跑均 PASS。
+  - 终审结论：彩色终端（Termux 默认）与无色环境均无已知残余 UI/注入缺陷。
+
+- [ ] **剩余需用户裁决的文档冲突（按 A-13，本轮未改 docs/）**
+  1. MR-09「只换 scheme+host」与真实 Termux 镜像路径不一致（实现按实际路径处理，M3 已备注）。
+  2. M5 附加包「交互式直通终端 / ANSI 输出」（PACKAGING PK-12）与 PK-02「JSON over stdio，stdout 只取最后一行」的口径。
+  3. PACKAGING prerm 脚本 `set -e` + `[ -L ... ] &&`（别名不存在时 prerm 返回非 0）；PACKAGING 的 CI 示例与实际 workflow（gofmt/vet/race）不一致。
+  4. KEYMAP：文件管理按钮栏新增「详情」、下载按钮栏「返回」未回填；详情页仅双击空格入口与 K-R2 冲突。
+  5. BUG-007 主菜单 EOF 口径、BUG-008 顶栏极窄屏物理冲突仍待裁决。
+  6. ENV E-02 漂移：当前设备已安装 7zz/unrar，文档仍写「未装」。
+  7. 大小写口径：DEB-06 / PK-10 的「大小写不敏感」与 Linux 大小写敏感/文件名处理需文档明确边界。

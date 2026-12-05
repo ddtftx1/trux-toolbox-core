@@ -1,0 +1,602 @@
+// Package vf 实现「校验文件」模块（SPEC VF-01..06，docs/KEYMAP.md K-VF）。
+//
+// 状态机：选择方式屏 → 输入路径 / 文件管理器选择 → SHA-256 进度 → 结果页。
+// 约束：
+//   - 算法仅 SHA-256，复用 internal/files.HashFileSHA256（VF-03/VF-06）；
+//   - 大文件校验可 Ctrl+C 中断，中断后停留结果页并显示「已中断」（VF-05/U-05）；
+//   - 结果页哈希按终端宽度折行、不截断（VF-04）；
+//   - 外部命令（termux-clipboard-set）一律经 LookPath 绝对路径 + ctx 超时（C-03）；
+//   - 面向用户文案集中在 strings.go（C-04）。
+package vf
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/ddtftx1/trux-toolbox-core/internal/executil"
+	"github.com/ddtftx1/trux-toolbox-core/internal/files"
+	"github.com/ddtftx1/trux-toolbox-core/internal/ui"
+)
+
+// hashFile 是 SHA-256 计算入口；默认复用文件管理器实现，测试可替换（VF-06）。
+var hashFile = files.HashFileSHA256
+
+const (
+	// defaultWidth / defaultHeight 是尚未收到 WindowSizeMsg 时的兜底尺寸。
+	defaultWidth  = 80
+	defaultHeight = 20
+	// clipboardTimeout 是写剪贴板命令的超时。
+	clipboardTimeout = 5 * time.Second
+	// doneDeliverTimeout 是结果消息等待界面接收的上限，避免 goroutine 泄漏。
+	doneDeliverTimeout = time.Second
+)
+
+// Options 是校验文件模块的依赖。
+type Options struct {
+	// HomeDir 用于路径展开与文件选择器起始目录。
+	HomeDir string
+	// LookPath 是 termux-clipboard-set 等外部命令查找；可为 nil（默认 executil.LookPath）。
+	LookPath func(string) (string, error)
+	// PickerOptions 复用文件管理器选择模式（SPEC FM-15）。
+	PickerOptions files.Options
+}
+
+// screen 标识校验文件模块内部的屏幕。
+type screen int
+
+const (
+	// screenChoice 是「选择方式」屏（VF-02）。
+	screenChoice screen = iota
+	// screenInput 是手打路径屏。
+	screenInput
+	// screenPicker 是文件管理器选择模式（FM-15）。
+	screenPicker
+	// screenProgress 是 SHA-256 计算进度屏（VF-05/U-05）。
+	screenProgress
+	// screenResult 是结果页（VF-04）。
+	screenResult
+)
+
+// choiceItem 是选择方式屏的条目（VF-02）。
+type choiceItem int
+
+const (
+	// choiceItemInput 是「输入路径…」。
+	choiceItemInput choiceItem = iota
+	// choiceItemPicker 是「用文件管理器选择」。
+	choiceItemPicker
+	// choiceItemCancel 是「取消」。
+	choiceItemCancel
+	// choiceItemCount 是条目数。
+	choiceItemCount = 3
+)
+
+// 结果页按钮下标（VF-04）。
+const (
+	resultBtnCopy = iota
+	resultBtnRecheck
+	resultBtnReturn
+)
+
+// resultStatus 表示结果页的状态。
+type resultStatus int
+
+const (
+	// resultOK 表示校验完成。
+	resultOK resultStatus = iota
+	// resultInterrupted 表示用户中断（VF-05）。
+	resultInterrupted
+	// resultFailed 表示校验失败。
+	resultFailed
+)
+
+// progressState 是校验进度快照。
+type progressState struct {
+	read    int64
+	total   int64
+	elapsed time.Duration
+}
+
+// resultState 是结果页数据。
+type resultState struct {
+	hash    string
+	elapsed time.Duration
+	status  resultStatus
+	errText string
+}
+
+// hashProgressMsg 是 SHA-256 进度消息。
+type hashProgressMsg struct {
+	seq     int
+	read    int64
+	total   int64
+	elapsed time.Duration
+}
+
+// hashDoneMsg 是 SHA-256 结束消息。
+type hashDoneMsg struct {
+	seq     int
+	hash    string
+	err     error
+	elapsed time.Duration
+}
+
+// clipboardResultMsg 是写剪贴板命令的结果。
+type clipboardResultMsg struct {
+	err error
+}
+
+// Model 是校验文件模块状态。
+type Model struct {
+	opts   Options
+	width  int
+	height int
+	screen screen
+
+	// choiceCursor 是选择方式屏的光标（0=输入路径，1=文件管理器，2=取消）。
+	choiceCursor int
+	input        ui.Input
+	notice       string
+	noticeError  bool
+
+	// picker 是文件管理器选择模式实例；lastDir 记住上次目录。
+	picker  *files.Model
+	lastDir string
+
+	path string
+	size int64
+
+	// 校验任务状态。
+	seq             int
+	hashCh          chan tea.Msg
+	cancelHash      context.CancelFunc
+	cancelRequested bool
+	progress        progressState
+	result          resultState
+	buttons         ui.ButtonBar
+}
+
+// New 构造校验文件模块。
+func New(opts Options) *Model {
+	return &Model{
+		opts:    opts,
+		width:   defaultWidth,
+		height:  defaultHeight,
+		screen:  screenChoice,
+		buttons: ui.NewButtonBar(btnCopyHash, btnRecheck, btnReturn),
+	}
+}
+
+// Init 不启动后台任务。
+func (m *Model) Init() tea.Cmd { return nil }
+
+// Close 取消仍在进行的校验（模块卸载/程序退出时的资源兜底）。
+func (m *Model) Close() {
+	if m.cancelHash != nil {
+		m.cancelHash()
+		m.cancelHash = nil
+	}
+}
+
+// Update 处理尺寸、按键与异步消息。
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		return m, m.forwardToPicker(msg)
+	case tea.KeyMsg:
+		return m, m.handleKey(msg)
+	case files.SelectedMsg:
+		if m.screen != screenPicker {
+			return m, nil
+		}
+		return m, m.handlePickerSelected(msg)
+	case files.SelectCanceledMsg:
+		if m.screen != screenPicker {
+			return m, nil
+		}
+		m.picker = nil
+		m.screen = screenChoice
+		m.clearNotice()
+		return m, nil
+	case hashProgressMsg:
+		return m, m.handleHashProgress(msg)
+	case hashDoneMsg:
+		return m, m.handleHashDone(msg)
+	case clipboardResultMsg:
+		m.handleClipboardResult(msg)
+		return m, nil
+	}
+	// 其余消息（文件管理器内部的扫描/进度等）在选择模式下转发给 picker。
+	return m, m.forwardToPicker(msg)
+}
+
+// handleKey 按「当前屏幕」分发按键（K-VF）。
+func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
+	switch m.screen {
+	case screenPicker:
+		return m.forwardToPicker(msg)
+	case screenProgress:
+		switch msg.String() {
+		case "ctrl+c", "esc":
+			m.cancelCheck()
+		}
+		return nil
+	case screenInput:
+		return m.handleInputKey(msg)
+	case screenResult:
+		return m.handleResultKey(msg)
+	default:
+		return m.handleChoiceKey(msg)
+	}
+}
+
+// handleChoiceKey 处理选择方式屏：↑↓ 选择，Enter 确认，Esc 返回主菜单（K-VF-01）。
+func (m *Model) handleChoiceKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "up":
+		if m.choiceCursor > 0 {
+			m.choiceCursor--
+		}
+	case "down":
+		if m.choiceCursor < choiceItemCount-1 {
+			m.choiceCursor++
+		}
+	case "enter":
+		switch choiceItem(m.choiceCursor) {
+		case choiceItemInput:
+			m.input = ui.NewInput()
+			m.screen = screenInput
+			m.clearNotice()
+		case choiceItemPicker:
+			return m.openPicker()
+		default:
+			return ui.BackToMenu()
+		}
+	case "esc":
+		return ui.BackToMenu()
+	}
+	return nil
+}
+
+// handleInputKey 处理路径输入：Enter 提交，Esc 回方式屏（K-VF-02）。
+func (m *Model) handleInputKey(msg tea.KeyMsg) tea.Cmd {
+	m.notice = ""
+	m.noticeError = false
+	action := m.input.Update(sanitizeInputKey(msg))
+	switch action {
+	case ui.InputCanceled:
+		m.screen = screenChoice
+		m.clearNotice()
+		return nil
+	case ui.InputSubmitted:
+		return m.submitPath(m.input.Value())
+	}
+	return nil
+}
+
+// submitPath 校验手打路径并开始计算；非法路径红字提示且不跳转（VF-02）。
+func (m *Model) submitPath(value string) tea.Cmd {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		m.setNotice(noticeInputEmpty, true)
+		return nil
+	}
+	path := expandHome(value, m.opts.HomeDir)
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			m.setNotice(noticePathNotExist, true)
+		} else {
+			m.setNotice(noticePathUnreadable(err), true)
+		}
+		return nil
+	}
+	if info.IsDir() {
+		m.setNotice(noticePathIsDir, true)
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		m.setNotice(noticeFileUnreadable(err), true)
+		return nil
+	}
+	_ = file.Close()
+	return m.beginCheck(path)
+}
+
+// handlePickerSelected 记录选中文件并开始校验（K-VF-03）。
+func (m *Model) handlePickerSelected(msg files.SelectedMsg) tea.Cmd {
+	m.picker = nil
+	m.lastDir = filepath.Dir(msg.Path)
+	return m.beginCheck(msg.Path)
+}
+
+// handleResultKey 处理结果页：←→/↑↓ 切按钮，Enter 执行，Esc 回方式屏（K-VF-04）。
+func (m *Model) handleResultKey(msg tea.KeyMsg) tea.Cmd {
+	switch msg.String() {
+	case "left", "up":
+		m.buttons.SetCursor(wrapIndex(m.buttons.Cursor()-1, len(m.buttons.Labels())))
+	case "right", "down":
+		m.buttons.SetCursor(wrapIndex(m.buttons.Cursor()+1, len(m.buttons.Labels())))
+	case "enter":
+		return m.triggerResultButton()
+	case "esc":
+		m.screen = screenChoice
+		m.clearNotice()
+	}
+	return nil
+}
+
+// triggerResultButton 执行结果页当前按钮（VF-04）。
+func (m *Model) triggerResultButton() tea.Cmd {
+	switch m.buttons.Cursor() {
+	case resultBtnCopy:
+		return m.copyHash()
+	case resultBtnRecheck:
+		return m.beginCheck(m.path)
+	default:
+		m.screen = screenChoice
+		m.clearNotice()
+		return nil
+	}
+}
+
+// beginCheck 启动一次 SHA-256 校验。
+func (m *Model) beginCheck(path string) tea.Cmd {
+	if path == "" {
+		m.setNotice(noticeInputEmpty, true)
+		return nil
+	}
+	m.path = path
+	m.size = 0
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		m.size = info.Size()
+	}
+	m.seq++
+	seq := m.seq
+	ctx, cancel := context.WithCancel(context.Background())
+	m.cancelHash = cancel
+	m.cancelRequested = false
+	m.progress = progressState{}
+	m.result = resultState{}
+	m.clearNotice()
+	m.screen = screenProgress
+	ch := make(chan tea.Msg, 16)
+	m.hashCh = ch
+	start := time.Now()
+	go func() {
+		defer cancel()
+		hash, err := hashFile(ctx, path, func(read, total int64) {
+			select {
+			case ch <- hashProgressMsg{seq: seq, read: read, total: total, elapsed: time.Since(start)}:
+			case <-ctx.Done():
+			}
+		})
+		deliverHashMsg(ch, hashDoneMsg{
+			seq:     seq,
+			hash:    hash,
+			err:     err,
+			elapsed: time.Since(start),
+		})
+	}()
+	return waitHashMsg(ch)
+}
+
+// cancelCheck 请求中断当前校验（Ctrl+C / Esc）；结果由 hashDoneMsg 送回。
+func (m *Model) cancelCheck() {
+	if m.screen != screenProgress || m.cancelHash == nil || m.cancelRequested {
+		return
+	}
+	m.cancelRequested = true
+	m.cancelHash()
+	m.setNotice(noticeCancelRequested, false)
+}
+
+// handleHashProgress 更新进度并继续等待下一条消息。
+func (m *Model) handleHashProgress(msg hashProgressMsg) tea.Cmd {
+	if msg.seq != m.seq || m.screen != screenProgress {
+		return nil
+	}
+	m.progress = progressState{read: msg.read, total: msg.total, elapsed: msg.elapsed}
+	return waitHashMsg(m.hashCh)
+}
+
+// handleHashDone 结束校验并停留结果页（VF-04/VF-05）。
+func (m *Model) handleHashDone(msg hashDoneMsg) tea.Cmd {
+	if msg.seq != m.seq {
+		return nil
+	}
+	if m.cancelHash != nil {
+		m.cancelHash()
+		m.cancelHash = nil
+	}
+	m.hashCh = nil
+	m.progress.elapsed = msg.elapsed
+	switch {
+	case msg.err != nil && errors.Is(msg.err, context.Canceled):
+		m.result = resultState{status: resultInterrupted, elapsed: msg.elapsed}
+	case msg.err != nil:
+		m.result = resultState{status: resultFailed, elapsed: msg.elapsed, errText: msg.err.Error()}
+	default:
+		m.result = resultState{status: resultOK, hash: msg.hash, elapsed: msg.elapsed}
+	}
+	m.buttons.SetCursor(0)
+	m.clearNotice()
+	m.screen = screenResult
+	return nil
+}
+
+// copyHash 把结果哈希写入剪贴板；命令缺失时降级为屏幕显示 + 安装提示（VF-04/A-11）。
+func (m *Model) copyHash() tea.Cmd {
+	if m.result.status != resultOK || m.result.hash == "" {
+		m.setNotice(noticeHashIncomplete, true)
+		return nil
+	}
+	lookPath := m.opts.LookPath
+	if lookPath == nil {
+		lookPath = executil.LookPath
+	}
+	binary, err := lookPath(clipboardToolName)
+	if err != nil {
+		m.setNotice(noticeClipboardMissing, true)
+		return nil
+	}
+	hash := m.result.hash
+	ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
+	command := exec.CommandContext(ctx, binary, hash)
+	return func() tea.Msg {
+		defer cancel()
+		return clipboardResultMsg{err: command.Run()}
+	}
+}
+
+// handleClipboardResult 说明复制结果（A-11：成功/失败都不静默）。
+func (m *Model) handleClipboardResult(msg clipboardResultMsg) {
+	if msg.err != nil {
+		m.setNotice(noticeCopyFailed(msg.err), true)
+		return
+	}
+	m.setNotice(noticeCopied, false)
+}
+
+// openPicker 进入文件管理器选择模式（FM-15/K-VF-03）。
+func (m *Model) openPicker() tea.Cmd {
+	opts := m.opts.PickerOptions
+	opts.SelectMode = true
+	switch {
+	case m.lastDir != "":
+		opts.StartDir = m.lastDir
+	case m.opts.HomeDir != "":
+		opts.StartDir = m.opts.HomeDir
+	}
+	m.picker = files.New(opts)
+	m.screen = screenPicker
+	m.clearNotice()
+	// 把当前内容区尺寸同步给 picker，避免首帧按默认尺寸渲染。
+	return m.forwardToPicker(tea.WindowSizeMsg{Width: m.width, Height: m.height})
+}
+
+// forwardToPicker 把消息转发给选择模式实例（若存在）。
+func (m *Model) forwardToPicker(msg tea.Msg) tea.Cmd {
+	if m.picker == nil {
+		return nil
+	}
+	updated, cmd := m.picker.Update(msg)
+	if next, ok := updated.(*files.Model); ok {
+		m.picker = next
+	}
+	return cmd
+}
+
+// waitHashMsg 返回读取下一条校验消息的 tea.Cmd。
+func waitHashMsg(ch <-chan tea.Msg) tea.Cmd {
+	return func() tea.Msg { return <-ch }
+}
+
+// deliverHashMsg 把结束消息送回界面；界面已离开时最多等待 doneDeliverTimeout。
+func deliverHashMsg(ch chan<- tea.Msg, msg tea.Msg) {
+	select {
+	case ch <- msg:
+	case <-time.After(doneDeliverTimeout):
+	}
+}
+
+// sanitizeInputKey 去掉粘贴内容里的换行，避免单行路径输入被污染（K-VF-02）。
+func sanitizeInputKey(msg tea.KeyMsg) tea.KeyMsg {
+	if !msg.Paste {
+		return msg
+	}
+	cleaned := make([]rune, 0, len(msg.Runes))
+	for _, r := range msg.Runes {
+		if r == '\n' || r == '\r' {
+			continue
+		}
+		cleaned = append(cleaned, r)
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: cleaned, Paste: true}
+}
+
+// expandHome 展开 ~ 前缀；相对路径按 HomeDir 解析（VF-02）。
+func expandHome(value, home string) string {
+	switch {
+	case value == "~":
+		if home == "" {
+			return value
+		}
+		return home
+	case strings.HasPrefix(value, "~/"):
+		if home == "" {
+			return value
+		}
+		return filepath.Join(home, value[2:])
+	case filepath.IsAbs(value):
+		return filepath.Clean(value)
+	default:
+		return filepath.Join(home, value)
+	}
+}
+
+// wrapIndex 在 [0,size) 内循环移动下标。
+func wrapIndex(index, size int) int {
+	if size <= 0 {
+		return 0
+	}
+	return ((index % size) + size) % size
+}
+
+// setNotice 设置提示（noticeError 决定红字/普通色）。
+func (m *Model) setNotice(text string, isError bool) {
+	m.notice = text
+	m.noticeError = isError
+}
+
+// clearNotice 清空提示。
+func (m *Model) clearNotice() {
+	m.notice = ""
+	m.noticeError = false
+}
+
+// Context 返回顶栏右侧上下文（U-01）；选择模式下显示当前目录。
+func (m *Model) Context() string {
+	if m.screen == screenPicker && m.picker != nil {
+		return selectContext(m.picker.CurrentDir())
+	}
+	switch m.screen {
+	case screenInput:
+		return contextInput
+	case screenProgress:
+		return contextProgress
+	case screenResult:
+		return contextResult
+	default:
+		return contextChoice
+	}
+}
+
+// Hints 返回底栏提示（U-02）。
+func (m *Model) Hints() []ui.Hint {
+	if m.screen == screenPicker && m.picker != nil {
+		return m.picker.Hints()
+	}
+	switch m.screen {
+	case screenInput:
+		return inputScreenHints()
+	case screenProgress:
+		return progressScreenHints()
+	case screenResult:
+		return resultScreenHints()
+	default:
+		return choiceScreenHints()
+	}
+}
+
+var _ ui.Module = (*Model)(nil)
