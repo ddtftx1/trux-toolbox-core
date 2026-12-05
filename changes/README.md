@@ -15,6 +15,7 @@
 | [CHG-005](CHG-005-filemanager-ext-architecture.md) | 文件管理器扩展（附加包架构改造） | **已拍板** |
 | [CHG-006](CHG-006-xd-compress.md) | 「解压缩文件」补上压缩能力 | **已拍板** |
 | [CHG-007](CHG-007-format-matrix.md) | 缺工具代装（仅主包） | **已拍板** |
+| [CHG-009](CHG-009-plugin-fusion-integration.md) | 附加包**融合式**接入（不出现独立菜单，直接扩已有模块） | **待拍板** |
 
 ## 用户拍板记录
 
