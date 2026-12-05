@@ -326,6 +326,21 @@ exit 0
 | `hash` | 提供额外校验算法 | 算法列表合并这些项 |
 | `storage` | 提供本地存储（SAF）能力 | 「文件」菜单下才出现「本地存储」，否则整项不出现 |
 
+**同一 kind 可声明多条 capability**，每条独立按自己的 `ops` 过滤（主包 `packs.ArchiveFormatProviders(op)`）。
+
+> **硬规则**：**可压缩与仅可解压的格式必须拆成两条 capability**。否则主包压缩格式屏会列出 `.cab` `.iso` 这种只能解压的项，用户选了才报「不支持压缩」。（FIX-03）
+
+正确写法：
+
+```json
+"capabilities": [
+  { "kind": "archive", "ops": ["unpack"], "formats": [".tar.zst", ".cab", ".iso", ".wim"] },
+  { "kind": "archive", "ops": ["pack"],   "formats": [".tar", ".tar.bz2", ".tar.xz", ".tar.zst", ".gz", ".bz2", ".xz", ".zst"] },
+  { "kind": "hash", "algos": ["MD5", "SHA-1", "SHA-512"] },
+  { "kind": "storage" }
+]
+```
+
 **字段约束**：
 
 | 字段 | 约束 |
@@ -457,3 +472,5 @@ TruxToolbox            # 或 trux
 - [ ] 版本号在三处一致：`git tag`、`control`、`-X main.version`
 - [ ] `licenses/` 下 UnRAR.txt 存在（发行 rar 支持就必须有）
 - [ ] deb 安装到干净环境（或 Termux 新用户）能跑
+- [ ] **已发布的 tag 绝不移动、绝不删除重建**。修了 bug 要发新 tag（日期递增），不能 `git tag -f` 把旧 tag 指到新提交——否则已下载的人与现在的 tag 不是同一代码，且会出现「日期大的反而代码旧」（FIX-03）
+- [ ] Release 资产下载后能完整解包（`dpkg-deb -c` 不报 lzma 错）

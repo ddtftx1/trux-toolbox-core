@@ -161,3 +161,13 @@
   - **发现致命缺陷**：插件 deb 内二进制 `GOOS=linux`，真机解压立即 `SIGSYS (faccessat2)` 崩溃；改用 `GOOS=android` 重编后全部功能正常。详见 ENV E-12。
   - 重编后实测通过：`.tar.zst` 解压（内容 `hello-tar-zst` 正确）、单文件 `.gz` 解压、`.gz` 压缩、MD5 校验（与 `md5sum` 一致）、SAF 列表（目录大小显示 `—`）。
   - **主包二进制同样是 `GOOS=linux`**，风险未解除。
+
+- [x] **M8 / PK-23 融合式接入已交付并复核（2026-12-05 21:00）**
+  - 实现：`internal/packs` capabilities 解析与聚合、`internal/packrun`（无 TTY、JSON over stdio）、`xd`/`vf`/`app` 动态接入。
+  - 复核结果：`vcore`(6ed92cc) `go test ./...` **15 包全绿**；插件 `vplug`(015660f) **9 包全绿**。
+  - manifest 核对：`extra_menu=false`、`accepts=[]`、capabilities 含 archive/hash/storage，符合 MM-01 / P-EXT-02。
+  - 真机（实现方）：融合解压、MD5 算法屏、压缩屏附加格式、本地存储入口、卸包回退均通过。
+
+- [ ] **FIX-03：两处待处理**
+  1. `v2026.12.05` tag 被移动 + Release 删重建 → 新发 `v2026.12.08`；`PACKAGING` 第 7 节已加 tag 铁律。详见 `changes/FIX-03-tag-and-capability-split.md`。
+  2. 插件 manifest 的 `formats` 被 unpack/pack 共用 → 主包代码已正确（按每条 capability 的 ops 过滤），**只需插件拆两条**，出 `P-EXT-03`。
