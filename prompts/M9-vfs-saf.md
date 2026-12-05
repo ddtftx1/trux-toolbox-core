@@ -17,6 +17,26 @@
 | 进去是插件自绘的行式菜单 | 与主包 TUI 不一致 |
 | 文件管理器所有 IO 直接调 `os.*` | 无法支持非 POSIX 路径 |
 
+## 1.5 边界（先读这条，写错就白写）
+
+**本地存储是附加包的功能，不是主包的功能**（SPEC V-04 / P-01）。
+
+主包在本轮只提供**机制**，不提供**功能**：
+
+| 属于主包（可写） | 属于插件（主包一行都不许写） |
+|---|---|
+| `saf:/` 前缀识别与分发 | `termux-saf-*` 任一子命令调用 |
+| 把 `saf:/D/a` 原样当 `--path` 传给插件 | `content://` URI 解析/拼装 |
+| 把插件返回的 entries 渲染成列表 | `label ↔ uri` 映射与持久化 |
+| 按 Capability 灰显菜单项（FM-18） | 目录增删、授权管理、管理界面 |
+| 跨类型复制走 packrun 转发 | SAF 目录列表缓存 |
+
+> `SAFFS` 的准确定位是 **dumb proxy**：它的每个方法 = 一次 `packrun` 调用，
+> 输入 `saf:/...`、输出 JSON，中间**没有任何 SAF 语义**。
+> 如果实现时你想在 `SAFFS` 里“顺手把 URI 解析一下”——那就错了，那是插件的事。
+
+**自查**：`grep -rn 'content://\|termux-saf' internal/` 必须**零命中**。
+
 ## 2 任务 A：新建 `internal/vfs`
 
 ### 2.1 接口
@@ -163,3 +183,4 @@ Capability{Preview: false, Rename: false, Chmod: false, Symlink: false}
 - [ ] 全程**没有**任何插件自绘界面（除 `--op storage` 管理页）
 - [ ] `go test ./...` / `vet` / `gofmt` 全绿
 - [ ] 构建 `GOOS=android`（ENV E-12）
+- [ ] `grep -rn 'content://\|termux-saf' internal/` **零命中**（V-04a）
