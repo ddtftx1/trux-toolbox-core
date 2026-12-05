@@ -294,6 +294,78 @@ exit 0
 
 ---
 
+### 4.4 能力声明与融合接入（PK-23）
+
+> 2026-12-05 用户定：**部分附加包不应出现独立菜单**，而是直接叠加进主包已有模块：
+> 「装了看不见它，但功能确实被扩展了」。这类包在**附加包管理**里可见可管，在主菜单 / 文件管理器「扩展…」里**不出现**。
+
+**manifest 新增字段 `capabilities`**（可选，省略 = 不融合，保持旧行为）：
+
+```json
+"capabilities": [
+  {
+    "kind": "archive",
+    "ops": ["unpack", "pack"],
+    "formats": [".tar.bz2", ".tbz2", ".tar.xz", ".txz", ".tar.zst", ".tzst",
+                ".gz", ".bz2", ".xz", ".zst", ".lz4",
+                ".cab", ".iso", ".arj", ".lzh", ".lha", ".cpio", ".xar", ".wim", ".rpm", ".deb"]
+  },
+  {
+    "kind": "hash",
+    "algos": ["MD5", "SHA-1", "SHA-512"]
+  },
+  {
+    "kind": "storage"
+  }
+]
+```
+
+| kind | 作用 | 主包侧效果 |
+|---|---|---|
+| `archive` | 提供额外归档格式 | 格式列表合并这些项，**包未装/未启用时不出现** |
+| `hash` | 提供额外校验算法 | 算法列表合并这些项 |
+| `storage` | 提供本地存储（SAF）能力 | 「文件」菜单下才出现「本地存储」，否则整项不出现 |
+
+**字段约束**：
+
+| 字段 | 约束 |
+|---|---|
+| `formats` | 小写带点，按**最长后缀优先**匹配；不得包含主包 AR-01 已内置的 4 种 |
+| `algos` | 不得包含 `SHA-256`（主包内置） |
+| `ops` | 只允许 `unpack` / `pack` |
+| `kind: storage` | 不带其他字段 |
+
+**融合调用协议**（仍走 4 节的 JSON over stdio，参数走 `argv`）：
+
+```json
+{
+  "schema": 1, "op": "invoke",
+  "argv": ["--op", "unpack", "--src", "/sdcard/a.tar.zst", "--dest", "/sdcard/a"],
+  "env": {"TERM": "xterm-256color"},
+  "cwd": "/data/data/com.termux/files/home",
+  "context": {"source": "xd", "action": "unpack", "selected": ["/sdcard/a.tar.zst"]}
+}
+```
+
+| argv | 含义 |
+|---|---|
+| `--op unpack --src <abs> --dest <abs>` | 解压，不得弹任何交互 |
+| `--op pack --src <abs> --dest <abs/file.tar.zst>` | 压缩 |
+| `--op hash --algo MD5 --src <abs>` | 校验，结果通过 `data` 返回 |
+| `--op storage` | 本地存储：**本次调用允许拿 TTY 画界面** |
+
+- 结果行：`{"schema":1,"ok":true,"exit":0}`；失败 `ok:false` + `error`（中文一句）
+- `hash` 额外带 `data:{"algo":"MD5","value":"..."}`
+- **不得向 stdout 写任何非 JSON 行**（融合模式下主包不透传 ANSI，避免污染主包渲染）
+
+**未装提示**（用户 2026-12-05 定）：
+
+- 未安装提供此类能力的包时，对应格式/算法/入口 **不在列表中出现**（不灰显）
+- 但必须在该屏**底部灰字一行说明**：`*部分文件格式需安装附加包`
+- 用户选中这类文件（如 `.tar.zst`）且未装包 → AR-09 提示，并可跳转附加包管理
+
+---
+
 ## 5. 构建流程
 
 ### 本地（不推荐）
