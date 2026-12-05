@@ -171,3 +171,11 @@
 - [ ] **FIX-03：两处待处理**
   1. `v2026.12.05` tag 被移动 + Release 删重建 → 新发 `v2026.12.08`；`PACKAGING` 第 7 节已加 tag 铁律。详见 `changes/FIX-03-tag-and-capability-split.md`。
   2. 插件 manifest 的 `formats` 被 unpack/pack 共用 → 主包代码已正确（按每条 capability 的 ops 过滤），**只需插件拆两条**，出 `P-EXT-03`。
+
+- [x] **M9 `saf:/` 虚拟文件系统已交付并复核（2026-12-05 21:50）**
+  - 主包 `0ad8638`（v2026.12.11）/ 插件 `ae75fce`（v0.3.2）。
+  - 合规：`grep -rn 'content://\|termux-saf' internal/` **零命中**，`SAFFS` 为纯 dumb proxy（V-04a）。
+  - 测试：主包 **16 包全绿**（含 `internal/vfs`），插件 **11 包全绿**（含 `saf`/`safpath`/`storageui`）。
+  - SAF 六命令实测闭环：`saf-roots` → `saf-list`（size/mtime 真实）→ `saf-read` → `saf-write` → 回读一致 → `saf-rm` 文件+目录。
+
+- [ ] **FIX-04 遗留**：空根 Enter 未打开管理界面；V-10 大文件（>100MB）确认未实现；主包侧 SAF 写仅 fake 测。详见 `changes/FIX-04-m9-review.md`。
