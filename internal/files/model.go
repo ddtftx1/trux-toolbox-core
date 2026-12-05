@@ -258,6 +258,9 @@ func (m *Model) loadDir() {
 	if listing.Skipped > 0 {
 		m.setNotice(readSkippedNotice(listing.Skipped))
 	}
+	if m.currentDirIsSAF() && isSAFRootPath(m.dir) && len(m.entries) == 0 {
+		m.setInfo(safEmptyRootHint)
+	}
 	m.cursor = clampIndex(m.cursor, len(m.entries))
 	m.pruneSelections()
 }

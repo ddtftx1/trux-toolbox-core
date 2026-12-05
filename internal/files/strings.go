@@ -200,6 +200,8 @@ const (
 	locLocalLabel = "本地存储"
 	// safUnavailableBaseReason 是没有 storage 能力包时的裸原因（V-02）。
 	safUnavailableBaseReason = "本地存储不可用"
+	// safEmptyRootHint 是 SAF 根没有任何已添加目录时的提示（V-06）。
+	safEmptyRootHint = "尚未添加目录；请到「其他 → 附加包管理」打开本地存储管理"
 	// safReasonPreview 是 SAF 下预览不可用的原因（FM-18）。
 	safReasonPreview = "本地存储不支持预览"
 	// safReasonRename 是 SAF 下重命名不可用的原因（FM-18）。

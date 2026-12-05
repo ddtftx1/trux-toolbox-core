@@ -106,7 +106,9 @@ func cleanSAFPath(p string) string {
 func joinFSPath(dir, name string) string {
 	if vfs.IsSAF(dir) {
 		if isSAFRootPath(dir) {
-			return vfs.SAFRoot + name
+			// SAF 根的条目名不应带前导斜杠；插件应返回安全 label，
+			// 这里再防御一次，避免拼出 saf:// 无法解析。
+			return vfs.SAFRoot + strings.TrimLeft(name, "/")
 		}
 		return strings.TrimSuffix(dir, "/") + "/" + name
 	}
