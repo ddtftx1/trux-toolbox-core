@@ -381,6 +381,30 @@ exit 0
 
 ---
 
+### 4.5 `kind: storage` 的调用矩阵（PK-24）
+
+> 与 **SPEC 第 17 章 V-06** 一致。声明了 `{"kind":"storage"}` 的包必须实现以下 argv，
+> 否则主包的 `saf:/` 虚拟路径会报错。
+
+| argv | 输出在 `data` | 备注 |
+|---|---|---|
+| `--op saf-roots` | `{"roots":[{"label":"Download","uri":"content://..."}]}` | `label` = 目录显示名 |
+| `--op saf-list --path saf:/Download` | `{"entries":[{"name":"a.txt","dir":false,"size":123,"mtime":1700000000}]}` | `mtime` 秒级时间戳，取不到填 0 |
+| `--op saf-read --src saf:/D/a.txt --dest /abs/path` | `{}` | 从 SAF 拷出到本地 |
+| `--op saf-write --src /abs/path --dest saf:/D/a.txt` | `{}` | 从本地写入 SAF |
+| `--op saf-mkdir --path saf:/D/new` | `{}` | |
+| `--op saf-rm --path saf:/D/a.txt` | `{}` | 目录需递归，包自己做 |
+| `--op storage` | — | 管理界面（添加/删除已授权目录），**允许占用 TTY** |
+
+**硬约束**：
+
+1. `saf-*` 类命令 **不得弹任何交互**，stdout 只有结果行
+2. 路径参数用 `saf:/` 形式，**URI 不得泄漏到 argv 以外的位置**（日志可脱敏）
+3. 任何失败必须 `ok:false` + `error`（中文一句），不得崩溃
+4. 未授权/已失效的 URI → `error` 必须包含「需重新授权」，方便用户定位
+
+---
+
 ## 5. 构建流程
 
 ### 本地（不推荐）
