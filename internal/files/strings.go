@@ -451,14 +451,15 @@ func listHints(inMulti bool, selected int) []ui.Hint {
 		return []ui.Hint{
 			{Keys: "已选", Desc: fmt.Sprintf("%d 项｜q 退出多选", selected)},
 			{Keys: "空格", Desc: "勾选"},
-			{Keys: "↑↓", Desc: "移动"},
 			{Keys: "esc", Desc: "退出多选"},
 		}
 	}
+	// 2026-12-05 用户要求：底栏不写 ↑↓「移动」（常识，白占空间）；
+	// q 退出必须出现在前 3 条，否则窄屏会被 U-02 从尾部丢弃。
 	return []ui.Hint{
-		{Keys: "↑↓", Desc: "移动"},
 		{Keys: "⏎", Desc: "打开"},
 		{Keys: "空格×2", Desc: "操作菜单"},
+		{Keys: "q", Desc: "退出"},
 		{Keys: "esc", Desc: "上级"},
 		{Keys: "ctrl+c", Desc: "复制"},
 		{Keys: "ctrl+x", Desc: "剪切"},
