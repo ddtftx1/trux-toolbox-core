@@ -58,6 +58,8 @@
 | [BUG-013](BUG-013-fuse-exec-bit.md) | **P1** | 共享存储假 +x 位导致全判可执行；`.csv`/`.img` 分类缺失 | **待修** |
 | [BUG-014](BUG-014-placeholder-not-dim.md) | P3 | 下载输入框 placeholder 无样式，与真实输入无法区分 | 待修 |
 | [BUG-015](BUG-015-star-mark-color.md) | P3 | 不可用项星号被整行灰显拖灰，应改红色 | 待修 |
+| [BUG-016](BUG-016-pkg-uninstall-missing-y.md) | **P1** | `pkg uninstall` 缺 `-y`，deb 附加包在界面里删不掉 | **待修** |
+| [BUG-017](BUG-017-zip-umask-perm.md) | P2 | zip 解压文件未显式 chmod，umask=077 下变 0600 | **待修** |
 | [BUG-001](BUG-001-gitignore-missing.md) | P1 | 缺 .gitignore，build/ 6.1 MB 会进 git | ✅ 已修 |
 | [BUG-002](BUG-002-ci-dispatch-version.md) | P1 | CI 手动触发（workflow_dispatch）必然构建失败 | ✅ 已修 |
 | [BUG-003](BUG-003-config-overwrite.md) | P2 | dismissIMEHint 用全新 config 覆盖整个配置文件 | ✅ 已修 |

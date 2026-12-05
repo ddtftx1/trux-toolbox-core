@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -188,8 +189,11 @@ func TestPackManagerDeleteDebCommandAndFailure(t *testing.T) {
 		t.Fatalf("确认框默认焦点应在取消，实际 %d", m.confirm.focus)
 	}
 	if view := plain(m.View()); !strings.Contains(view,
-		"pkg uninstall trux-toolbox-plugin-debpack") {
+		"pkg uninstall -y trux-toolbox-plugin-debpack") {
 		t.Fatalf("确认框未写明实际命令: %q", view)
+	}
+	if m.confirm.command != "pkg uninstall -y trux-toolbox-plugin-debpack" {
+		t.Fatalf("确认框命令与实际不一致: %q", m.confirm.command)
 	}
 	// 默认焦点取消：Enter 不应执行命令。
 	m, cmd := updatePackManager(t, m, key(tea.KeyEnter))
@@ -212,9 +216,10 @@ func TestPackManagerDeleteDebCommandAndFailure(t *testing.T) {
 		t.Fatalf("删除命令应返回 packManagerActionMsg，实际 %T", msg)
 	}
 	m, _ = updatePackManager(t, m, msg)
-	if gotName != "pkg" || len(gotArgs) != 2 || gotArgs[0] != "uninstall" ||
-		gotArgs[1] != "trux-toolbox-plugin-debpack" {
-		t.Fatalf("实际执行命令错误: %q %v", gotName, gotArgs)
+	gotCommand := append([]string{gotName}, gotArgs...)
+	wantCommand := []string{"pkg", "uninstall", "-y", "trux-toolbox-plugin-debpack"}
+	if !reflect.DeepEqual(gotCommand, wantCommand) {
+		t.Fatalf("实际执行命令 = %v, 期望 %v", gotCommand, wantCommand)
 	}
 	if !strings.Contains(m.notice, "E: boom") {
 		t.Fatalf("失败必须显示 pkg 原始输出: %q", m.notice)

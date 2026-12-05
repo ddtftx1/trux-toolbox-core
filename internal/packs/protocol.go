@@ -81,6 +81,12 @@ func (r Request) normalized() Request {
 	if r.Op == "" {
 		r.Op = opInvoke
 	}
+	// PACKAGING 第 4 节：argv 是必含字段，无参数时必须是 [] 而不是 null。
+	// 调用方可能用零值构造 Request（Argv == nil），这里统一补成空切片；
+	// 已有参数时保持不变。只影响编码结果，不改变 schema。
+	if r.Argv == nil {
+		r.Argv = []string{}
+	}
 	return r
 }
 

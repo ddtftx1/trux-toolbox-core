@@ -36,6 +36,36 @@ type dirModeReplay struct {
 	mode os.FileMode
 }
 
+// zip 通用标志高位记录的创建者操作系统（zip.FileHeader.CreatorVersion>>8）。
+const (
+	zipCreatorFAT    = 0
+	zipCreatorUnix   = 3
+	zipCreatorNTFS   = 10
+	zipCreatorVFAT   = 14
+	zipCreatorMacOSX = 19
+)
+
+// zipFileMode 返回普通文件条目落盘时应使用的权限位。
+//
+// 只有创建者为 Unix/macOS/VFAT 时，ExternalAttrs 才携带真实 Unix 权限；FAT/NTFS
+// 没有 Unix 权限位，Go 的 FileHeader.Mode() 会合成 0666（目录合成 0777），直接
+// chmod 会把 Windows 默认权限原样落盘（并绕过 umask）。M2 约定「f.Mode() 为 0
+// 时用 0644」，因此对无 Unix 权限位的文件统一用 0644；FAT 只读属性保留为 0444。
+func zipFileMode(f *zip.File) os.FileMode {
+	creator := byte(f.CreatorVersion >> 8)
+	switch creator {
+	case zipCreatorUnix, zipCreatorMacOSX, zipCreatorVFAT:
+		if mode := f.Mode().Perm(); mode != 0 {
+			return mode
+		}
+	}
+	if f.Mode().Perm()&0o222 == 0 && f.ExternalAttrs != 0 {
+		// FAT 只读属性（msdosReadOnly）：保留只读语义。
+		return 0o444
+	}
+	return defaultFileMode
+}
+
 // ExtractZip 用标准库解压 zip 到 dst；progress 可为 nil。
 func ExtractZip(ctx context.Context, src, dst string, progress func(done, total int)) error {
 	return ExtractZipWithOptions(ctx, src, dst, Options{Progress: progress})
@@ -147,10 +177,7 @@ func extractZipFile(ctx context.Context, f *zip.File, dst string, budget *byteBu
 		*dirModes = append(*dirModes, dirModeReplay{path: target, mode: mode})
 		return nil
 	}
-	mode := f.Mode().Perm()
-	if mode == 0 {
-		mode = defaultFileMode
-	}
+	mode := zipFileMode(f)
 	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, defaultDirMode); err != nil {
 		return fmt.Errorf(createDirFailedFormat, parent, err)
@@ -214,7 +241,13 @@ func writeZipFile(ctx context.Context, f *zip.File, target string, mode os.FileM
 		out.Close()
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return err
+	}
+	// os.OpenFile 创建文件时的权限会被进程 umask 削减（BUG-017）；关闭成功后
+	// 显式 chmod 到归档声明的权限（mode 已在上层补过 0644 默认值），
+	// 保证与 M2「权限：f.Mode() 为 0 时用 0644」一致。
+	return os.Chmod(target, mode)
 }
 
 // byteBudget 是整次 zip 解压共享的解压字节预算；超出即视为 zip bomb（M2 第 2 节纵深防御）。

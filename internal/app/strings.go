@@ -118,7 +118,7 @@ const (
 	packManagerDeleteTitle              = "删除附加包？"
 	packManagerDeleteCancelButton       = "取消"
 	packManagerDeleteConfirmButton      = "确认"
-	packManagerDeleteDebCommandFormat   = "pkg uninstall %s"
+	packManagerDeleteDebCommandFormat   = "pkg uninstall -y %s"
 	packManagerDeleteGreenCommandFormat = "删除目录 %s"
 	packManagerDeleteDebFailedPrefix    = "pkg uninstall 失败: "
 	packManagerDeleteGreenFailedPrefix  = "删除目录失败: "

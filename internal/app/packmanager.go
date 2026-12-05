@@ -301,7 +301,7 @@ func (m *packManagerModel) startDelete() {
 	}
 }
 
-// deleteCommand 返回执行删除的 tea.Cmd（deb: pkg uninstall；绿色: RemoveAll）。
+// deleteCommand 返回执行删除的 tea.Cmd（deb: pkg uninstall -y；绿色: RemoveAll）。
 func (m *packManagerModel) deleteCommand(confirm *packDeleteConfirm) tea.Cmd {
 	inst := confirm.inst
 	debName := confirm.debName
@@ -310,7 +310,7 @@ func (m *packManagerModel) deleteCommand(confirm *packDeleteConfirm) tea.Cmd {
 		if debName != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), packManagerCommandTimeout)
 			defer cancel()
-			output, err := m.opts.RunCommand(ctx, "pkg", "uninstall", debName)
+			output, err := m.opts.RunCommand(ctx, "pkg", "uninstall", "-y", debName)
 			msg.output = output
 			msg.err = err
 			return msg

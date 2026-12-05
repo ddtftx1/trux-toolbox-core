@@ -33,6 +33,64 @@ func TestEncodeRequestDefaults(t *testing.T) {
 	}
 }
 
+// TestRequestArgvEmptyArray 保证无参请求序列化为 "argv":[] 而不是 "argv":null。
+//
+// PACKAGING 第 4 节把 argv 列为必含字段（可能为空数组）；旧实现零值 Request 会让
+// encoding/json 输出 null，旧附加包按数组解析时可能直接报错。normalized 统一补成
+// 空切片，已有参数时保持不变。
+func TestRequestArgvEmptyArray(t *testing.T) {
+	t.Run("零值 Request", func(t *testing.T) {
+		line, err := encodeRequestLine(Request{})
+		if err != nil {
+			t.Fatalf("编码空请求失败：%v", err)
+		}
+		text := string(line)
+		if !strings.Contains(text, `"argv":[]`) {
+			t.Errorf("请求 JSON 应包含 \"argv\":[]，实际：%q", text)
+		}
+		if strings.Contains(text, `"argv":null`) {
+			t.Errorf("请求 JSON 不应出现 \"argv\":null，实际：%q", text)
+		}
+
+		// 解码后也应是空切片（而不是 nil），避免调用方再判 nil。
+		decoded := decodeRequestLine(t, line)
+		if decoded.Argv == nil {
+			t.Error("Argv 解码后为 nil，期望空切片")
+		}
+		if len(decoded.Argv) != 0 {
+			t.Errorf("Argv = %v，期望空", decoded.Argv)
+		}
+	})
+
+	t.Run("没有参数的 Scan 包", func(t *testing.T) {
+		// 真实调用路径与零值构造等价：包 manifest 未写 args 时 Argv 为 nil。
+		pkg := Package{Manifest: Manifest{Name: "hello", Entry: "bin/hello"}}
+		line, err := encodeRequestLine(Request{Schema: schemaVersion, Op: opInvoke, Argv: pkg.Args})
+		if err != nil {
+			t.Fatalf("编码请求失败：%v", err)
+		}
+		if strings.Contains(string(line), `"argv":null`) {
+			t.Errorf("无参包的请求不应出现 \"argv\":null，实际：%q", line)
+		}
+		if !strings.Contains(string(line), `"argv":[]`) {
+			t.Errorf("无参包的请求应包含 \"argv\":[]，实际：%q", line)
+		}
+	})
+
+	t.Run("已有参数保持不变", func(t *testing.T) {
+		line, err := encodeRequestLine(Request{Schema: schemaVersion, Op: opInvoke, Argv: []string{"--flag", "值"}})
+		if err != nil {
+			t.Fatalf("编码请求失败：%v", err)
+		}
+		if !strings.Contains(string(line), `"argv":["--flag","值"]`) {
+			t.Errorf("已有参数应原样保持，实际：%q", line)
+		}
+		if strings.Contains(string(line), `"argv":[]`) {
+			t.Errorf("不应把已有参数清空，实际：%q", line)
+		}
+	})
+}
+
 func TestParseResult(t *testing.T) {
 	t.Run("跳过前置输出与尾部空行", func(t *testing.T) {
 		output := "正在执行...\n\x1b[0m详情\n\n{\"schema\":1,\"ok\":true,\"exit\":0}\n\n"
