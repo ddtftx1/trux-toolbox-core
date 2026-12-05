@@ -148,3 +148,10 @@
   1. SAF 写操作（create / mkdir / rm / read / write）全未真机跑过。
   2. `.gz/.bz2/.xz/.zst` 递归主包与附加包都与 `accepts` 重叠（见 CHG-EXT-001 第六节结论）。
   3. `lz4` 未安装；`cab` 无样本。
+
+- [x] **SAF 9 条命令真机验证（2026-12-05，规格方实跑）**
+  - `managedir` / `dirs` / `ls` / `stat` / `read` / `write` / `create` / `mkdir` / `rm` **全部 exit=0**。
+  - 实测链：`mkdir trux-saftest` → `create truxfile.txt` → `write`（16 字节）→ `read` 回 `hello-saf-12345` → `rm` 文件 → `rm` 目录 → 根目录复查 0 残留。
+  - `mkdir` / `create` **会直接输出新条目 URI**（不只看 exit code）。
+
+- [x] **ENV E-11 新增**：`lz4` 在当前 iscas 镜像下装不上（`lz4=1.10.0-1` 精确依赖 `liblz4=1.10.0-1`，而本地已装 1.11.1）。

@@ -127,3 +127,28 @@ resolver := &net.Resolver{
 **约束**：所有 `&http.Transport{}` 必须显式注入 `TLSClientConfig: &tls.Config{RootCAs: netcert.Pool()}`，**不得依赖 `x509.SystemCertPool()` 返回可用根证书**。实现见 `internal/netcert`。
 
 **为什么测试抓不到**：单测全用 `httptest.NewServer`（明文 HTTP），proot Ubuntu 又有完整的 `/etc/ssl/certs`，因此 CI 与本地 `go test` 永远绿。**只有真机跑二进制并发一次真实 HTTPS 请求才能暴露。**
+
+### E-11 `lz4` 在当前镜像下装不上（2026-12-05 实测）
+
+真机执行 `pkg install -y lz4` 失败：
+
+```
+lz4 : Depends: liblz4 (= 1.10.0-1) but 1.11.1 is to be installed
+E: Unable to correct problems, you have held broken packages.
+```
+
+根因：
+
+| 项 | 实际情况 |
+|---|---|
+| 当前镜像 | `https://mirror.iscas.ac.cn/termux/apt/termux-main` |
+| 源内 `lz4` | 仅 `1.10.0-1`，精确依赖 `liblz4 (= 1.10.0-1)` |
+| 已装 `liblz4` | `1.11.1`（本地 dpkg status，源里没有这个版本）|
+| `apt update` | 已是最新，改不了这个错位 |
+
+两个可行解（均需用户授权）：
+
+1. 降级 `liblz4`：`pkg install -y liblz4=1.10.0-1 lz4=1.10.0-1`（可能连带影响已依赖 1.11 的包）
+2. 换成官方源（`termux-main` 官方镜像）拉 `lz4` 的新版本
+
+**对代码的要求**：`lz4` 属**可选依赖**，装不上时附加包必须优雅降级（该项灰显或跳过），**不得**因缺 lz4 而崩溃。自动代装失败时的报错文案需能直接看出是「依赖版本冲突」而不是「没网」。
