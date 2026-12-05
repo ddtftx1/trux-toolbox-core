@@ -155,3 +155,9 @@
   - `mkdir` / `create` **会直接输出新条目 URI**（不只看 exit code）。
 
 - [x] **ENV E-11 新增**：`lz4` 在当前 iscas 镜像下装不上（`lz4=1.10.0-1` 精确依赖 `liblz4=1.10.0-1`，而本地已装 1.11.1）。
+
+- [x] **端到端实测（2026-12-05 20:20，规格方）**
+  - 环境：Ubuntu proot `go1.22.2`（Termux 无 go），两仓库 `build` / `vet` / `test` 全绿（主包 13 包、插件 7 包）。
+  - **发现致命缺陷**：插件 deb 内二进制 `GOOS=linux`，真机解压立即 `SIGSYS (faccessat2)` 崩溃；改用 `GOOS=android` 重编后全部功能正常。详见 ENV E-12。
+  - 重编后实测通过：`.tar.zst` 解压（内容 `hello-tar-zst` 正确）、单文件 `.gz` 解压、`.gz` 压缩、MD5 校验（与 `md5sum` 一致）、SAF 列表（目录大小显示 `—`）。
+  - **主包二进制同样是 `GOOS=linux`**，风险未解除。

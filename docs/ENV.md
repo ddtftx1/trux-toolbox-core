@@ -152,3 +152,32 @@ E: Unable to correct problems, you have held broken packages.
 2. 换成官方源（`termux-main` 官方镜像）拉 `lz4` 的新版本
 
 **对代码的要求**：`lz4` 属**可选依赖**，装不上时附加包必须优雅降级（该项灰显或跳过），**不得**因缺 lz4 而崩溃。自动代装失败时的报错文案需能直接看出是「依赖版本冲突」而不是「没网」。
+
+### E-12 编译目标必须是 `GOOS=android`（否则真机 SIGSYS 崩）（2026-12-05 实测）
+
+**现象**：附加包二进制在主包里能拉起菜单、能识别格式，**一选解压就崩**：
+
+```
+SIGSYS: bad system call
+PC=0x12f80 m=4 sigcode=1
+syscall.Syscall6(0x1b7, ...)   // 0x1b7 = faccessat2
+go1.22.12
+```
+
+**根因**：二进制是 `GOOS=linux` 编译的（`go version -m` 可见 `build GOOS=linux`）。
+Android 的 seccomp 对 `faccessat2`（syscall 439 / 0x1b7）不放行，进程被 SIGSYS 直接杀死，
+Go 的 panic 输出都来不及——表现为「静默崩溃 + 无结果行」。
+
+**修法**（已验证有效）：
+
+```sh
+GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o filemanager-ext .
+```
+
+换二进制后同一台机、同一命令序列：`.tar.zst` 解压成功、内容逐字节正确。
+
+**当前遗留风险**：主包已安装的 `$PREFIX/bin/TruxToolbox` **也是 `GOOS=linux`**（vcs `8d89cf2`，`modified=true`）。
+日常操作未复现崩溃，但触发到 `faccessat2` 的路径随时可能崩。建议打包/CI 统一改 `GOOS=android`。
+
+**验收方式（推荐）**：CI 不光跑 `go test`，还要在真机做一次「装包 → 调起 → 完成一次解压 → 看到结果行」的冒烟，
+因为纯 Go 测试是在 host 上跑的，永远碰不到这条 seccomp 差异。
