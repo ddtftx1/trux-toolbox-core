@@ -95,7 +95,7 @@ resolver := &net.Resolver{
 ## E-07 CI
 
 - 无本地 Go → 一切编译在 GitHub Actions（`ubuntu-latest`）。
-- 交叉编译：`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`。
+- 交叉编译：`CGO_ENABLED=0 GOOS=android GOARCH=arm64`（**不得写 linux**，见 E-12）。
 - 私有仓库的 Release 资产需登录才能下载（影响将来附加包分发，v0.1 不处理）。
 
 ## E-08 输入法（决定整套键位设计）
@@ -176,8 +176,16 @@ GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build -o filemanager-ext .
 
 换二进制后同一台机、同一命令序列：`.tar.zst` 解压成功、内容逐字节正确。
 
-**当前遗留风险**：主包已安装的 `$PREFIX/bin/TruxToolbox` **也是 `GOOS=linux`**（vcs `8d89cf2`，`modified=true`）。
-日常操作未复现崩溃，但触发到 `faccessat2` 的路径随时可能崩。建议打包/CI 统一改 `GOOS=android`。
+**修复状态（2026-12-05）**：
+
+| 位置 | 状态 |
+|---|---|
+| `.github/workflows/build-deb.yml` | 已改 `GOOS=android` |
+| `docs/PACKAGING.md` 第 5 节编译命令 | 已改 |
+| 主包插件 `scripts/build-deb.sh` | 已改（CHG-EXT-003）|
+| 本机已安装二进制 | `2026.12.07-1`，`GOOS=android` |
+
+> 历史：0.1.0 及更早的 deb 均为 `GOOS=linux`，崩溃隐患仍存于那些老包里，升级即可。
 
 **验收方式（推荐）**：CI 不光跑 `go test`，还要在真机做一次「装包 → 调起 → 完成一次解压 → 看到结果行」的冒烟，
 因为纯 Go 测试是在 host 上跑的，永远碰不到这条 seccomp 差异。

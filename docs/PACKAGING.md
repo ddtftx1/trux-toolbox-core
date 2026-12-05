@@ -406,7 +406,7 @@ jobs:
         with: { go-version: '1.22' }
       - name: Build
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+          CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
             go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME#v}" \
             -o build/bin/TruxToolbox ./cmd/trux
       - name: Test
