@@ -380,7 +380,12 @@ func (m *Model) handleListKey(msg tea.KeyMsg) tea.Cmd {
 	case "q":
 		if m.multi {
 			m.quitMulti()
+			return nil
 		}
+		// FM-16（2026-12-05 用户要求）：非多选模式下 q 直接退出文件管理器回主菜单，
+		// 不必一路 Esc 退回根目录。
+		m.shutdownPreview()
+		return ui.BackToMenu()
 	case "ctrl+c":
 		m.markClipboard(false)
 	case "ctrl+x":

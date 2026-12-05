@@ -126,6 +126,28 @@ func TestRootEscBackToMenu(t *testing.T) {
 	}
 }
 
+// TestQKeyBackToMenuAnyDepth 验证任意层级 q 直接退出文件管理器（FM-16，2026-12-05 用户要求）。
+func TestQKeyBackToMenuAnyDepth(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub", "deep"), 0o755); err != nil {
+		t.Fatalf("建目录失败: %v", err)
+	}
+	model := newTestModel(t, root)
+	model.dir = filepath.Join(root, "sub", "deep")
+	model.loadDir()
+
+	cmd := update(model, runeKey("q"))
+	if cmd == nil {
+		t.Fatalf("子目录下 q 应返回 BackToMenu 命令")
+	}
+	if _, ok := cmd().(ui.BackToMenuMsg); !ok {
+		t.Fatalf("q 应发送 BackToMenuMsg，而不是回上级")
+	}
+	if model.dir == root {
+		t.Fatalf("q 不应逐级回上级（dir 已变为根）")
+	}
+}
+
 // TestListArrowNoopAndNoButtonBar 验证 v0.2 列表：无按钮栏、↓ 停在末项、左右不做事（K-FM-01）。
 func TestListArrowNoopAndNoButtonBar(t *testing.T) {
 	root := t.TempDir()
