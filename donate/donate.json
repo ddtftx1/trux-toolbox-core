@@ -1,0 +1,11 @@
+{
+  "intro": "如果这个工具帮到了你，可以请我喝瓶可乐。每个人的钱都来之不易，请三思而后行。",
+  "channels": [
+    {
+      "name": "微信赞赏码",
+      "type": "image",
+      "value": "builtin:wechat-reward.png",
+      "note": "打开图片后截图/转发，用另一台设备微信扫"
+    }
+  ]
+}

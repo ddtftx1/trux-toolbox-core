@@ -103,6 +103,12 @@ chmod 0755 "$PKGROOT/$PREFIX_DIR/bin/TruxToolbox"
 ln -sfn TruxToolbox "$PKGROOT/$PREFIX_DIR/bin/trux"
 mkdir -p "$PKGROOT/$PREFIX_DIR/share/trux-toolbox/packs"
 
+# 捐赠入口的内置资源（AB-04）：配置与图片随包分发，用户可用 ~/.config 覆盖。
+if [ -d "$ROOT/donate" ]; then
+	mkdir -p "$PKGROOT/$PREFIX_DIR/share/trux-toolbox/donate"
+	cp -a "$ROOT/donate/." "$PKGROOT/$PREFIX_DIR/share/trux-toolbox/donate/"
+fi
+
 # 3. 生成 control（字段见 PACKAGING 第 1 节）
 INSTALLED_SIZE=$(du -sk "$PKGROOT" | cut -f1)
 cat > "$PKGROOT/DEBIAN/control" <<EOF

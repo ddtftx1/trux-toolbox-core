@@ -289,6 +289,48 @@
   8. `致谢`（v0.1 留空，显示 `—`）
 - **AB-02** 第三方组件至少含：bubbletea、lipgloss、bubbles、golang.org/x/text、Go runtime、7-Zip、UnRAR、mpv（附加包）、ffmpeg（附加包）。**UnRAR 必须备注「仅解压，不可用于压缩」**。
 - **AB-03** 复制依赖 `termux-clipboard-set`；缺失时降级为「屏幕上完整显示邮箱 + 提示安装 termux-api」，不静默失败。
+- **AB-04 捐赠入口**（2026-12-05 用户要求）：
+  - **位置**：字段列表第 7.5 位——放在 `致谢` **之前**、`第三方组件` **之后**。
+  - **未配置则不显示**：配置为空/缺失/解析失败时，该行**整行不出现**（不灰显、不报错、不弹窗）。
+  - **值列**：单渠道显示渠道名；多渠道显示 `N 个渠道 >`。`Enter` 进入子菜单：每行 `名称  note`，`Enter` 执行动作，`Esc` 返回。
+  - **配置来源与优先级**：
+
+    ```
+    1. ~/.config/trux-toolbox/donate.json                    （用户覆盖，可选）
+    2. $PREFIX/share/trux-toolbox/donate/donate.json         （随 deb 安装）
+    3. 都没有 → 不显示捐赠行
+    ```
+
+  - **数据格式**：
+
+    ```json
+    {
+      "intro": "一句话说明（显示在子菜单顶部，可选）",
+      "channels": [
+        { "name": "微信赞赏码", "type": "image",
+          "value": "builtin:wechat-reward.png", "note": "说明文字" }
+      ]
+    }
+    ```
+
+  - **type 行为**：
+
+    | type | 动作 | 依赖 |
+    |---|---|---|
+    | `url` | `termux-open-url <value>` | termux-api |
+    | `text` | `termux-clipboard-set` + 提示「已复制」 | termux-api |
+    | `image` | `termux-open <解析后的绝对路径>` | termux-api |
+
+  - **value 解析**：
+    - `builtin:<文件名>` → `$PREFIX/share/trux-toolbox/donate/<文件名>`
+    - `~/...` → 展开为家目录
+    - 以 `/` 开头 → 绝对路径
+    - 其他 → 按字面处理（仅 `url`/`text` 有意义）
+  - **容错**：单个渠道非法（type 未知、value 为空、图片不存在）→ **只跳过该渠道**，不影响其他渠道；全部非法 → 不显示捐赠行。
+  - **termux-api 缺失** → 复用 A-11 全屏提示（不静默失败）。
+  - **不在终端渲染二维码**：微信赞赏码是圆形径向图案、**非二维码**，无法用字符渲染或被扫码器识别；一律按图片处理。
+  - **禁止**：不得联网拉取捐赠配置或图片；不得记录/上报用户的捐赠行为。
+
 
 ---
 
