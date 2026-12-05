@@ -69,7 +69,7 @@
 两级结构：一级选栏目，二级选功能。
 
 - **MM-01** 一级栏目固定顺序：`文件` / `网络类` / `Termux 配置` / `其他`。
-  - 文件：`文件管理器` / `校验文件` / `解压缩文件`
+  - 文件：`文件管理器` / `校验文件` / `解压缩文件` / `本地存储`
   - 网络类：`网络Ping` / `网络DNS解析`
   - Termux 配置：`换源`
   - 其他：`下载` / `设置` / `附加包管理` / `关于` / `退出`
@@ -149,12 +149,49 @@
 
 ## 5. 归档（AR）
 
-- **AR-01** 主包支持：**7z / zip / rar / tar.gz**。rar **仅解不压**（授权限制，文案必须写明）。
+- **AR-01** 主包支持的格式与能力（**能力矩阵**）：`✅` 支持，`—` 不支持，空 = 不涉及。
+
+**解压**
+
+| 扩展名 | 格式 | 依赖 |
+|---|---|---|
+| `.zip` `.apk` `.jar` `.war` `.ear` `.aar` `.docx` `.xlsx` `.epub` `.odt` `.whl` | zip 及其变体 | 无（标准库） |
+| `.7z` | 7z | `7zz` |
+| `.rar` `.r00` `.r01` | rar / rar5 | `unrar` |
+| `.tar` | tar | `tar` |
+| `.tar.gz` `.tgz` | tar+gzip | `tar` |
+| `.tar.bz2` `.tbz2` `.tbz` | tar+bzip2 | `tar` `bzip2` |
+| `.tar.xz` `.txz` | tar+xz | `tar` `xz` |
+| `.tar.zst` `.tzst` | tar+zstd | `tar` `zstd` |
+| `.gz` `.bz2` `.xz` `.zst` `.lz4` | 单文件压缩 | 对应工具 |
+| `.cab` `.iso` `.arj` `.lzh` `.lha` `.cpio` `.xar` `.wim` `.rpm` `.deb` | 其它 | `7zz` |
+
+**压缩**
+
+| 输出扩展名 | 格式 | 依赖 |
+|---|---|---|
+| `.zip` | zip | 无（标准库） |
+| `.7z` | 7z | `7zz` |
+| `.tar` | tar | `tar` |
+| `.tar.gz` `.tgz` | tar+gzip | `tar` |
+| `.tar.bz2` `.tbz2` | tar+bzip2 | `tar` `bzip2` |
+| `.tar.xz` `.txz` | tar+xz | `tar` `xz` |
+| `.tar.zst` `.tzst` | tar+zstd | `tar` `zstd` |
+| `.gz` `.bz2` `.xz` `.zst` | 单文件压缩 | 对应工具 |
+| **`.rar`** | — | **不支持压缩**（见 AR-07） |
+
 - **AR-02** zip 用 Go 标准库 `archive/zip`（实测本机 unzip 为 6.00，不保证 `-O` 编码参数，见 ENV E-02）。
 - **AR-03** zip 内文件名：若通用标志位未置 UTF-8 **且**字节序列不是合法 UTF-8 → 按 **GBK** 解码。必做，否则中文名全乱码。
-- **AR-04** 7z 调 `7zz`；rar 调 `unrar`；tar.gz 调 `tar -xzf`。**只 subprocess，不静态链接**（unRAR 限制条款会污染 Apache-2.0）。
-- **AR-05** 缺工具：该项显示 `* 缺少 <工具>，请执行 pkg install <包>`，不崩溃。
+- **AR-04** 外部工具调用：`7zz`（7z 全能力 + 其它格式解压）、`unrar`（仅解压）、`tar`（含 `-xzf`/`-xf`）、`zstd` / `xz` / `bzip2` / `lz4`（单文件）。**只 subprocess，不静态链接**（unRAR 限制条款会污染 Apache-2.0）。
+- **AR-05** 缺工具：该项显示 `* 缺少 <工具>，请执行 pkg install <包>`，不崩溃。安装命令必须是**可直接复制执行**的完整命令。
 - **AR-06** 解压到「当前目录」；若目标同名已存在，弹覆盖确认。
+- **AR-07** **RAR 压缩不支持**，且这不是「暂时缺工具」：
+  - RARLAB 官方下载页已不再提供 Linux ARM 命令行版（`rarlinux-arm-*.tar.gz` 返回 404，只剩 x64 与 macOS arm64）
+  - Termux 官方源无 `rar` 包（只有 `unrar`）
+  - `7zz` **不能写 RAR**
+  - RAR 是专有格式，许可禁止改造后重新分发
+  - 因此 UI 中**不出现**「rar」压缩选项（不是灰显，是不列出）；解压 rar 照常
+- **AR-08** 检测到归档格式但工具缺失时，解压/压缩入口仍可进入，在格式选择处提示，而不是在选文件阶段就拒绝。
 
 ---
 
@@ -295,9 +332,13 @@
 - **VF-02** 选文件：先弹「选择方式」（`输入路径…` / `用文件管理器选择` / `取消`）。
   - `输入路径…`：手打路径，支持 `~` 展开；路径不存在时红字提示，不自动跳转。
   - `用文件管理器选择`：调用 FM-15 选择模式。
-- **VF-03** 算法：**仅 SHA-256**。主包不支持 MD5 / SHA-1（属附加包范围，见 P-01）。
-- **VF-04** 结果页字段：`文件` / `大小` / `SHA-256` / `耗时`。按钮：`复制哈希` / `再校验一次` / `返回`。
-  - 64 字符哈希按终端宽度折成多行显示，不得截断。
+- **VF-03** 算法：支持 **SHA-256（默认）/ SHA-512 / SHA-1 / MD5** 四种。
+  - 一次只计算一种算法（大文件算四遍不可接受）。
+  - 算法选择在「选文件」之后的算法屏用 `↑↓` 选，`Enter` 确认，默认焦点 `SHA-256`。
+  - **粘贴期望值时自动识别算法**：按十六进制长度判定——32→MD5、40→SHA-1、64→SHA-256、128→SHA-512。识别成功后自动切换到该算法并显示一行 `已按 SHA-512 计算`；长度不匹配任何算法时红字提示，不切算法。
+  - 不支持的算法（CRC32 / BLAKE2 / SHA-3 / SM3 等）不在列表中，属附加包范围（P-01）。
+- **VF-04** 结果页字段：`文件` / `大小` / `<算法名>` / `耗时`。按钮：`复制哈希` / `换算法` / `再校验一次` / `返回`。
+  - 128 字符（SHA-512）按终端宽度折成多行显示，不得截断。
   - `复制哈希` 依赖 `termux-clipboard-set`；缺失时降级为屏幕显示全值 + 提示安装 `termux-api`（同 AB-01 的处理）。
 - **VF-05** 大文件必须可 `Ctrl+C` 中断（U-05）；中断后显示 `已中断`，停留结果页不退出。
 - **VF-06** 复用 `internal/files` 既有的 SHA-256 计算（FD-04 同一实现），不另行实现。
@@ -341,7 +382,84 @@
 
 ---
 
-## 17. 明确非目标（NG）—— 出现即打回
+## 17. 本地存储（LS）
+
+> 通过 **Termux:API 的 `termux-saf-*` 命令族**访问 Android SAF（Storage Access Framework）目录。用于访问「应用主动公开出来的目录」——这类目录不在普通路径树下，`/storage/emulated/0/Android/data` 从 Android 11 起对所有应用（含 Termux）返回 `Permission denied`（本机实测确认）。
+>
+> **不需要 companion APK**。全部能力由 Termux:API app 提供，本项目只做 shell 调用 + JSON 解析。
+
+### 17.1 依赖与检测
+
+- **LS-01** 依赖：`termux-api` 包（客户端脚本）+ `Termux:API` app（对端实现）。
+  - 检测：`command -v termux-saf-ls`。缺失 → `本地存储` 入口灰显 `* 缺少 termux-api`，`Enter` 提示 `pkg install termux-api`（并需安装 Termux:API app）。
+  - `termux-saf-*` 是本机实测可用的（Termux:API app 0.53.0 / termux-api 0.60.1）。
+- **LS-02** **stderr 噪声必须忽略**：每次调用都会往 stderr 打一行
+  `Unsupported argument type: --el api_server_starttime <n>`
+  这是新版客户端与旧版 app 的 `extra long` 类型协商噪声，**不影响功能**。判定成败只看 **stdout + 退出码**，不得因这行 stderr 报错。
+- **LS-03** 若 Termux:API 在结果回传阶段失败，会抛 `java.io.IOException: Connection refused`（通知栏可见）。成因是客户端**提前退出**（用户 Ctrl+C 或超时），app 之后连不上 socket。因此：
+  - 调用超时必须给足（见 LS-09），中途不主动杀进程。
+
+### 17.2 授权（添加本地存储）
+
+- **LS-04** `添加` 调用 `termux-saf-managedir`：
+  - 该命令会打开系统文件选择器（DocumentsUI），用户选目录 → 「使用此文件夹」→ 确认授权
+  - 成功：stdout 输出目录 URI（形如 `content://<authority>/tree/<编码路径>`）
+  - 用户取消：stdout 为空串
+  - 返回 URI 后弹提示 `已添加：<显示名>`，并刷新列表
+- **LS-05** **必须在 Termux 前台运行时调用**。Android 10+ 禁止后台启动 Activity，若在后台/无交互环境下调用，选择器不会出现且命令会挂住。
+  - 实现要求：调用前若检测到当前不在前台（或超时内无输出）→ 提示 `本地存储授权需要 Termux 在前台运行`
+- **LS-06** 已授权列表用 `termux-saf-dirs`。**没有** `release` / 撤销授权的命令：
+  - 界面的 `删除` 只是从本地列表移除（记在 `~/.config/trux-toolbox/storage.json`），**不撤销系统授权**
+  - 必须提示：`已从列表移除，系统授权未撤销（可在系统设置 → 应用 → 特殊权限中关闭）`
+
+### 17.3 数据格式（实测）
+
+- **LS-07** `termux-saf-dirs` / `termux-saf-ls <uri>` 输出 JSON 数组，每项字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `name` | string | 显示名（不含路径） |
+| `type` | string | MIME；目录为 `vnd.android.document/directory` |
+| `uri` | string | document URI，可直接传给 `ls` / `stat` / `read` / `write` / `rm` / `create`（作父 URI） |
+| `last_modified` | int64 | epoch **毫秒** |
+| `length` | int64 | 字节数，**仅文件有**；目录缺该字段 |
+
+实测样例（目录条目无 `length`）：
+
+```json
+{"name":"bin","type":"vnd.android.document/directory","uri":"content://.../document/%2Fbin","last_modified":1796441424000}
+{"name":"a.txt","type":"application/octet-stream","uri":"content://.../document/%2Fa.txt","last_modified":1794698904000,"length":3}
+```
+
+- **LS-08** 映射到文件管理器条目时：
+  - 名称 → `name`
+  - 大小：文件取 `length`；目录显示 `—`（SAF 不提供，不做递归统计）
+  - 修改时间：`last_modified` 毫秒 → 本地时间
+  - **权限列显示 `—`**（SAF 无 POSIX 权限概念，不得伪造 `rwxr-xr-x`）
+  - 排列顺序：与本地目录一致（目录在前 / 名称 / 大小 / 时间）
+
+### 17.4 操作能力
+
+| 操作 | 命令 | 支持 |
+|---|---|---|
+| 列目录 | `termux-saf-ls` | ✅ |
+| 详情 | `termux-saf-stat` | ✅ |
+| 读文件 | `termux-saf-read`（stdout） | ✅ |
+| 覆盖写 | `termux-saf-write`（stdin） | ✅ |
+| 新建文件 | `termux-saf-create <folder-uri> <name>` | ✅ |
+| 新建目录 | `termux-saf-mkdir <parent-uri> <name>` | ✅ |
+| 删除 | `termux-saf-rm`（0 成功 / 1 删不掉 / 2 其它错） | ✅ |
+| **重命名** | **无对应命令** | ❌ 灰显，提示 `本地存储不支持重命名` |
+| **压缩 / 解压到该路径** | 需要 `open(2)` 语义 | ❌ 灰显，提示 `请先复制到本地目录` |
+
+- **LS-09** 超时：`ls` / `stat` / `read` / `write` / `create` / `mkdir` / `rm` 单次 **20s**；`managedir` **180s**（等用户操作）。
+- **LS-10** 打开文件：`termux-saf-read` → 拷到 `$TMPDIR/trux-saf/<随机名>` → 交给预览/编辑器；若用户保存过，再 `termux-saf-write` 回写。**不回写**即视为放弃修改，需二次确认。
+- **LS-11** 路径显示：`saf://<显示名>/<相对路径>`。列表中每个条目带标记，让用户能区分「这不是真路径」。
+- **LS-12** 大文件读取：`saf-read` 结果走 stdout 全量进内存。单文件超过 **64 MiB** 时先提示 `该文件较大（<尺寸>），复制到本地可能很慢，继续？`。
+
+---
+
+## 18. 明确非目标（NG）—— 出现即打回
 
 - **NG-01** 不自研文本编辑器
 - **NG-02** 不做 root / 提权相关
