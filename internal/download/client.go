@@ -5,6 +5,7 @@ package download
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -41,7 +42,7 @@ func newHTTPClient(opts Options) *http.Client {
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           newDialContext(resolver),
-		TLSClientConfig:       netcert.TLSConfig(),
+		TLSClientConfig:       &tls.Config{RootCAs: netcert.Pool()},
 		ForceAttemptHTTP2:     true,
 		DisableCompression:    true, // 下载必须是字节一致的原始实体，不能自动解压
 		MaxIdleConns:          16,

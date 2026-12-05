@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -613,7 +614,7 @@ func lookupDoH(ctx context.Context, resolver *net.Resolver, host string, cfg DNS
 func newDoHHTTPClient(resolver *net.Resolver, timeout time.Duration) *http.Client {
 	transport := &http.Transport{
 		Proxy:           nil,
-		TLSClientConfig: netcert.TLSConfig(),
+		TLSClientConfig: &tls.Config{RootCAs: netcert.Pool()},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			return dialWithResolver(ctx, resolver, network, address)
 		},

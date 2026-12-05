@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -61,7 +62,7 @@ func fetchSyncTime(ctx context.Context, mirror Mirror, kind Kind, resolver *net.
 func newSyncTransport(resolver *net.Resolver) *http.Transport {
 	return &http.Transport{
 		Proxy:           nil,
-		TLSClientConfig: netcert.TLSConfig(),
+		TLSClientConfig: &tls.Config{RootCAs: netcert.Pool()},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			return dialResolved(ctx, resolver, network, address, syncTimeTimeout)
 		},
