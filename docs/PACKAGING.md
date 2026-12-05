@@ -341,6 +341,9 @@ exit 0
 ]
 ```
 
+**配置路径规范（FIX-05）**：附加包私有数据只能写 `~/.config/trux-toolbox/plugins/<包名>/` 下，
+不得写 `~/.config/trux-toolbox/` 根（主包 `config.json` / `packs.json` 的地盘），也不得写 `$PREFIX`。
+
 **字段约束**：
 
 | 字段 | 约束 |
