@@ -110,36 +110,76 @@ func (c *Config) Resolve(shareDir string) []Resolved
 | `KindImage` | `termux-open <abs path>` |
 | `KindQR` | **终端内渲染**：`go-qrcode` 生成矩阵 → 半块字符渲染（见 2.4） |
 
-### 2.4 `qr` 渲染（SPEC AB-04）
+### 2.4 `qr` 渲染（SPEC AB-04，实测结论已写入）
 
-新增依赖：`github.com/skip2/go-qrcode`（纯 Go，无 CGO）。
+#### 选型：`github.com/mdp/qrterminal/v3` v3.2.1
 
-```go
-// 1) 生成矩阵（最低纠错 L，尺寸最小）
-q, err := qrcode.New(payload, qrcode.Low)
-q.DisableBorder = true          // 静区自己画，便于控制
-grid := q.Bitmap()              // [][]bool
-
-// 2) 半块字符渲染：每个字符 = 2×2 模块
-//    左上 bit0 | 右上 bit1
-//    左下 bit2 | 右下 bit3
-//    映射: 0→" "  1→"▘"  2→"▝"  3→"▀"  4→"▖"  5→"▌"  6→"▞"  7→"▛" ... 按位组合用 █▀▄▌▐ 组合
+```
+go.mod: go 1.22     ← 主包当前版本
+qrterminal/v3.2.1  → 要求 go >= 1.20  ✅
+qrterminal/v4.0.0  → 要求 go >= 1.25  ❌ 不可用
 ```
 
-要求：
+依赖链：`qrterminal/v3` → `rsc.io/qr v0.2.0` + `golang.org/x/term v0.13.0`
 
-| 项 | 规格 |
+```go
+import "github.com/mdp/qrterminal/v3"
+
+cfg := qrterminal.Config{
+    Level:      qrterminal.L,
+    HalfBlocks: true,   // 垂直半块：每字符 = 2×1 模块
+    QuietZone:  4,
+    Writer:     &buf,
+}
+qrterminal.GenerateWithConfig(payload, cfg)
+```
+
+#### 实测尺寸（payload `wxp://f2f0K3vmer28NF-_9cz0wK5UGDLGjk_Lydimm_16d0SWPIE`）
+
+| 输出方式 | 尺寸 | 结论 |
+|---|---|---|
+| `qrencode -t ASCII`（`██`）| 74×37 字符 | 太宽 |
+| **`qrterminal` HalfBlocks** | **37 列 × 19 行** | ✅ 采用 |
+| `qrencode -t ANSIUTF8` | 37×19 + ESC | 多一层反色，可选 |
+| 2×2 四象限（`▟▙`）| 19×10 | ❌ 字体有缝，不用 |
+
+#### 字符映射（必须一致）
+
+| 字符 | 含义 |
 |---|---|
-| 每字符覆盖 | 2×2 模块 |
-| 静区 | 上下左右各 4 模块（用空白行/列补） |
-| 宽度 | 33 模块 → 17 字符；≥57 模块不渲染，回退显示 `value` 原文 |
-| 提示 | 码下方一行 `* 用另一台设备扫码` |
-| 颜色 | 不使用 ANSI 反色，纯前景/背景 |
+| `█` | 上下两个模块都白 |
+| `▀` | 上白、下黑 |
+| `▄` | 上黑、下白 | `␠` | 上下都黑 |
 
-**自测方式**（实现时必做）：用 `qrcode.Encode(payload, qrcode.Low, 256)` 生成 PNG 写到临时文件，再用 `zbarimg --raw` 验证解码结果与 payload 完全一致。
-已验证：`wxp://f2f0K3vmer28NF-_9cz0wK5UGDLGjk_Lydimm_16d0SWPIE` 重生成后可原样解出。
+即输出假设**深色终端**。不做自动反色、不做主题适配。
 
-`termux-open` / `termux-open-url` / `termux-clipboard-set` 缺失 → 复用 A-11 全屏提示，**不静默失败**。
+#### 验收方式（重要，别写错）
+
+❌ **不要**拿 `qrencode -t UTF8` 输出逐行比对：两者**掩码不同**，图案本就不同。
+✅ 验收标准是**解码内容一致**。已提供黄金样本与验证脚本：
+
+```
+prompts/testdata/qr-golden-wxp.txt     # 19 行 × 37 列，qrterminal v3 实际输出
+```
+
+验证步骤（CI 或无 GUI 环境可做）：
+
+1. 读黄金样本，按上表映射还原成位图（每字符 2 像素高）
+2. 用 `zbarimg --raw` 解码，结果为：
+   `wxp://f2f0K3vmer28NF-_9cz0wK5UGDLGjk_Lydimm_16d0SWPIE`
+
+**本仓库已实测通过**：qrterminal v3 输出 → 还原为 370×380 PNG → zbarimg 解码，内容完全一致。
+
+#### 实现约束
+
+| 项 | 要求 |
+|---|---|
+| 字符集 | 仅 `␠ ▀ ▄ █` + 换行 |
+| 静区 | 4 模块 |
+| 宽度 | 37 列；终端宽度 < 37 → 提示「终端太窄」不截断 |
+| ANSI | 默认不加 |
+| 超高 | >57 模块 → 回退显示 `value` 原文 |
+| 提示 | 码下方 `* 用另一台设备扫码` |
 
 ## 3 边界
 
@@ -164,8 +204,9 @@ grid := q.Bitmap()              // [][]bool
 | 单测 | `Resolve`：未知 type / 空 value / 图片不存在 → 跳过 |
 | 单测 | 关于页：0 渠道 → 无 `捐赠` 行；1 渠道 → 值=渠道名；2 渠道 → 值=`2 个渠道 >` |
 | 单测 | 子菜单：`Enter` 对 url 调用 `termux-open-url`（fake runner 校验 argv） |
-| 单测 | `qr`：payload → 矩阵尺寸为 33×33（version 4） |
-| 单测 | `qr`：渲染行数 = 矩阵高/2 + 静区，宽度 = 矩阵宽/2 + 静区 |
+| 单测 | `qr`：payload → 渲染结果 37 列 × 19 行 |
+| 单测 | `qr`：输出字符仅含 `␠ ▀ ▄ █` 与换行 |
+| 单测 | `qr`：与 `prompts/testdata/qr-golden-wxp.txt` 逐字符完全相等（同库同版本应稳定）|
 | 单测 | `qr`：超长 payload（>57 模块）→ 回退显示原文，不渲染 |
 | 回归 | 现有 723 个测试函数全绿 |
 
