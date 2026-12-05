@@ -33,7 +33,7 @@
 | 2026-12-05 | manifest.summary / PN-01 | manifest 新增可选 `summary`；PN-01 改为每项两行（display+状态+来源 / summary 灰显）| 用户要求管理页显示用途简述，同时防窄屏溢出 | 管理屏、所有 manifest |
 | 2026-12-05 | 命名定案 | `name=filemanager-ext`、仓库/deb=`trux-toolbox-plugin-filemanager-ext`、`display=文件扩展` | 包名要短好记，仓库名可详细 | 附加包仓库 |
 | 2026-12-05 | XD-01 / 16.1 XC | 「解压缩文件」澄清为模块名，首屏三选一（解压/压缩/取消）；新增 16.1 压缩流程 XC-01~10 | 用户指出原需求是「压缩文件」，之前只做了解压 | XD 模块、K-XD/K-XC |
-| 2026-12-05 | AR-01/AR-04/AR-07 | 归档能力矩阵扩展到主流全格式；RAR 压缩明确不支持（官方无 Linux ARM CLI） | 用户要求支持市面上主流全格式；实测 RARLAB 无 arm 下载 | AR 章、XD/XC |
+| 2026-12-05 | AR-01/AR-04/AR-05/AR-07 | 主包仍仅 4 种格式（扩展格式归附加包 filemanager-ext）；**AR-05 改为缺工具代装**；RAR 压缩不支持 | 用户定：主包只留最主要的解压缩，扩展格式进附加包；缺依赖代装 | AR 章、XD/XC、附加包 CHG-EXT-001 |
 | 2026-12-05 | VF-03/VF-04 | 哈希算法从仅 SHA-256 扩到 SHA-256/SHA-512/SHA-1/MD5，支持按长度自动识别 | 用户要求加哈希算法 | VF、FD-04 |
 | 2026-12-05 | 新增第 17 章 LS | 本地存储 = termux-api 的 termux-saf-*（无需 companion APK） | 用户指出 termux:api 可解决，实测确认可用 | LS 章、K-LS、MM-01 |
 

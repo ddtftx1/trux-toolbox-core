@@ -149,41 +149,28 @@
 
 ## 5. 归档（AR）
 
-- **AR-01** 主包支持的格式与能力（**能力矩阵**）：`✅` 支持，`—` 不支持，空 = 不涉及。
+- **AR-01** 主包**仅支持 4 种**格式，不得增加：
 
-**解压**
+| 扩展名 | 解压 | 压缩 | 依赖 |
+|---|---|---|---|
+| `.zip` | ✅ | ✅ | 无（`archive/zip`） |
+| `.tar.gz` `.tgz` | ✅ | ✅ | `tar` |
+| `.7z` | ✅ | ✅ | `7zz` |
+| `.rar` `.r00` `.r01` | ✅ | ❌（AR-07） | `unrar` |
 
-| 扩展名 | 格式 | 依赖 |
-|---|---|---|
-| `.zip` `.apk` `.jar` `.war` `.ear` `.aar` `.docx` `.xlsx` `.epub` `.odt` `.whl` | zip 及其变体 | 无（标准库） |
-| `.7z` | 7z | `7zz` |
-| `.rar` `.r00` `.r01` | rar / rar5 | `unrar` |
-| `.tar` | tar | `tar` |
-| `.tar.gz` `.tgz` | tar+gzip | `tar` |
-| `.tar.bz2` `.tbz2` `.tbz` | tar+bzip2 | `tar` `bzip2` |
-| `.tar.xz` `.txz` | tar+xz | `tar` `xz` |
-| `.tar.zst` `.tzst` | tar+zstd | `tar` `zstd` |
-| `.gz` `.bz2` `.xz` `.zst` `.lz4` | 单文件压缩 | 对应工具 |
-| `.cab` `.iso` `.arj` `.lzh` `.lha` `.cpio` `.xar` `.wim` `.rpm` `.deb` | 其它 | `7zz` |
-
-**压缩**
-
-| 输出扩展名 | 格式 | 依赖 |
-|---|---|---|
-| `.zip` | zip | 无（标准库） |
-| `.7z` | 7z | `7zz` |
-| `.tar` | tar | `tar` |
-| `.tar.gz` `.tgz` | tar+gzip | `tar` |
-| `.tar.bz2` `.tbz2` | tar+bzip2 | `tar` `bzip2` |
-| `.tar.xz` `.txz` | tar+xz | `tar` `xz` |
-| `.tar.zst` `.tzst` | tar+zstd | `tar` `zstd` |
-| `.gz` `.bz2` `.xz` `.zst` | 单文件压缩 | 对应工具 |
-| **`.rar`** | — | **不支持压缩**（见 AR-07） |
+  - **其余一切格式**（`tar.bz2` `tar.xz` `tar.zst`、单文件 `gz`/`bz2`/`xz`/`zst`/`lz4`、`cab` `iso` `arj` `lzh` `cpio` `xar` `wim` `rpm` `deb` 等）**全部属于附加包 `filemanager-ext`**，主包**不得**实现、不得在格式选择屏列出（P-01）。
+  - zip 变体（`.apk` `.jar` `.docx` 等）按 `.zip` 处理，不算新增格式。
 
 - **AR-02** zip 用 Go 标准库 `archive/zip`（实测本机 unzip 为 6.00，不保证 `-O` 编码参数，见 ENV E-02）。
 - **AR-03** zip 内文件名：若通用标志位未置 UTF-8 **且**字节序列不是合法 UTF-8 → 按 **GBK** 解码。必做，否则中文名全乱码。
-- **AR-04** 外部工具调用：`7zz`（7z 全能力 + 其它格式解压）、`unrar`（仅解压）、`tar`（含 `-xzf`/`-xf`）、`zstd` / `xz` / `bzip2` / `lz4`（单文件）。**只 subprocess，不静态链接**（unRAR 限制条款会污染 Apache-2.0）。
-- **AR-05** 缺工具：该项显示 `* 缺少 <工具>，请执行 pkg install <包>`，不崩溃。安装命令必须是**可直接复制执行**的完整命令。
+- **AR-04** 外部工具调用：`7zz`（7z）、`unrar`（仅解压）、`tar`（`-xzf`/`-czf`）。**只 subprocess，不静态链接**（unRAR 限制条款会污染 Apache-2.0）。
+- **AR-05** **缺工具时代装，不停在提示上**：
+  1. 该项显示 `* 缺少 <cmd>，按 Enter 安装`
+  2. `Enter` → 弹确认 `将执行：pkg install -y <pkg>，继续？`（`y/n`）
+  3. `y` → **实际执行** `pkg install -y <pkg>`，实时显示输出，成功后可立即继续原操作
+  4. 失败（无网络 / 源不可用 / 权限）→ 显示 stderr 末 5 行 + 可复制的完整命令，退回上一屏
+  - 包名对照：`7zz`→`7zip`、`unrar`→`unrar`、`tar`→`tar`（已内置，正常不会缺）
+  - 不得自动执行安装（必须先确认，U-06 同类约束）
 - **AR-06** 解压到「当前目录」；若目标同名已存在，弹覆盖确认。
 - **AR-07** **RAR 压缩不支持**，且这不是「暂时缺工具」：
   - RARLAB 官方下载页已不再提供 Linux ARM 命令行版（`rarlinux-arm-*.tar.gz` 返回 404，只剩 x64 与 macOS arm64）
@@ -463,6 +450,13 @@
 
 - **NG-01** 不自研文本编辑器
 - **NG-02** 不做 root / 提权相关
+- **NG-03** 主包不含音乐播放、图片浏览、APK 内部解析
+- **NG-04** 不支持「长按」语义（终端拿不到，见 KEYMAP K-G-04）
+- **NG-05** 不存在「必须按字母键才能完成」的路径
+- **NG-06** 不用 `Tab` 做焦点切换（用户实测 Termux 侧栏无 Tab）
+- **NG-07** 不做多窗口 / 多标签页
+- **NG-08** 不做网络代理 / 翻墙
+- **NG-09** 除 bubbletea、lipgloss、bubbles、golang.org/x/text 外不引入第三方 Go 依赖；新增须改本文并同步 `Depends`� root / 提权相关
 - **NG-03** 主包不含音乐播放、图片浏览、APK 内部解析
 - **NG-04** 不支持「长按」语义（终端拿不到，见 KEYMAP K-G-04）
 - **NG-05** 不存在「必须按字母键才能完成」的路径
