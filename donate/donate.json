@@ -2,10 +2,22 @@
   "intro": "如果这个工具帮到了你，可以请我喝瓶可乐。每个人的钱都来之不易，请三思而后行。",
   "channels": [
     {
+      "name": "微信收款码",
+      "type": "qr",
+      "value": "wxp://f2f0K3vmer28NF-_9cz0wK5UGDLGjk_Lydimm_16d0SWPIE",
+      "note": "终端内直接显示二维码，用另一台设备微信扫"
+    },
+    {
+      "name": "微信收款码（图片）",
+      "type": "image",
+      "value": "builtin:wechat-pay.png",
+      "note": "打开原图后可截图/转发"
+    },
+    {
       "name": "微信赞赏码",
       "type": "image",
       "value": "builtin:wechat-reward.png",
-      "note": "打开图片后截图/转发，用另一台设备微信扫"
+      "note": "赞赏码为微信私有圆形码，仅微信可扫"
     }
   ]
 }
