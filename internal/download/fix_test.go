@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestOversizedPartDiscarded(t *testing.T) {
 func TestAcceptRangesDetectedWithoutHeader(t *testing.T) {
 	content := testContent(128 * 1024)
 	total := int64(len(content))
-	var rangeRequests int
+	var rangeRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
@@ -156,7 +157,7 @@ func TestAcceptRangesDetectedWithoutHeader(t *testing.T) {
 			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 			return
 		}
-		rangeRequests++
+		rangeRequests.Add(1)
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
 		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
 		w.WriteHeader(http.StatusPartialContent)
@@ -172,7 +173,7 @@ func TestAcceptRangesDetectedWithoutHeader(t *testing.T) {
 	if result.Total != total {
 		t.Fatalf("result.Total = %d，期望 %d", result.Total, total)
 	}
-	if rangeRequests == 0 {
+	if rangeRequests.Load() == 0 {
 		t.Fatal("应当在 Accept-Ranges 缺失时用 Range 探测并分段下载")
 	}
 	assertFileContent(t, dest, content)
